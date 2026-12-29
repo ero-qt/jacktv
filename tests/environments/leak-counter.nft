@@ -1,0 +1,23 @@
+# counts packets that start a connection from a Podman bridge, except WireGuard packets to the VPN server
+# `nft --define` sets the address `$vpn_server` and the port `$wireguard_port`
+
+table inet leak {
+    counter leaked { }
+
+    chain check {
+        ip daddr $vpn_server udp dport $wireguard_port return
+        ct state established,related return
+
+        # skips ICMPv6 because the kernel sends it for every interface that has IPv6
+        meta l4proto ipv6-icmp return
+
+        counter name leaked
+    }
+
+    # counts before the routing decision because the kernel may drop packets with the tunnel address there
+    chain prerouting {
+        type filter hook prerouting priority filter
+
+        iifname "podman*" jump check
+    }
+}

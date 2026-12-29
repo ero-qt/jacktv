@@ -1,0 +1,12 @@
+[Pod]
+PodName=jacktv
+Network=jacktv.network
+PublishPort=127.0.0.1:8000:8000
+PublishPort=127.0.0.1:8888:8888
+PublishPort=127.0.0.1:8989:8989
+
+[Service]
+# keeps everything off after a failure because Quadlet restarts pods by default
+Restart=no
+# keeps a killed pod off (exit status 137) because Podman 5.4 and 5.7 replace `Restart=no` with `Restart=on-failure`
+RestartPreventExitStatus=137

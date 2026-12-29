@@ -1,0 +1,4 @@
+[Network]
+NetworkName=jacktv
+# turns Podman's DNS server off because the containers use Gluetun's DNS server
+DisableDNS=true

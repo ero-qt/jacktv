@@ -3,6 +3,11 @@
   "explorer.fileNesting.expand": false,
   "explorer.fileNesting.patterns": {
     ".gitignore": ".gitattributes",
+    "Cargo.toml": ".editorconfig, Cargo.lock, rust-toolchain.toml, rustfmt.toml",
     "readme.md": "changelog.md, license.md",
+  },
+  "files.exclude": {
+    "**/target": true,
+    "Cargo.lock": true,
   }
 }

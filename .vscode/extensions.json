@@ -1,0 +1,9 @@
+{
+  "recommendations": [
+    "EditorConfig.EditorConfig",
+    "fill-labs.dependi",
+    "hangxingliu.vscode-systemd-support",
+    "rust-lang.rust-analyzer",
+    "tombi-toml.tombi"
+  ]
+}

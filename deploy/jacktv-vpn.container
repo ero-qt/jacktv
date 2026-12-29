@@ -1,0 +1,24 @@
+[Container]
+ContainerName=jacktv-vpn
+Image=docker.io/qmcgaw/gluetun:v3.41.4@sha256:b395fc6795b153dbbbee49e30a44b3684dc111e924d4ccdf0b48d9c42a40a3f6
+Pod=jacktv.pod
+StartWithPod=false
+
+AddCapability=NET_ADMIN NET_RAW
+AddDevice=/dev/net/tun
+Volume=/var/lib/jacktv/wireguard:/gluetun/wireguard:ro
+Volume=./jacktv-vpn-rules.txt:/iptables/post-rules.txt:ro
+
+EnvironmentFile=/var/lib/jacktv/vpn.env
+Environment=VPN_SERVICE_PROVIDER=custom
+Environment=VPN_TYPE=wireguard
+Environment=HTTPPROXY=on
+Environment=DNS_UPSTREAM_RESOLVERS=quad9
+Environment=HEALTH_TARGET_ADDRESSES=9.9.9.9:443
+Environment=HEALTH_ICMP_TARGET_IPS=9.9.9.9
+Environment=PUBLICIP_ENABLED=off
+Environment=VERSION_INFORMATION=off
+
+HealthCmd=/gluetun-entrypoint healthcheck
+HealthInterval=5s
+Notify=healthy

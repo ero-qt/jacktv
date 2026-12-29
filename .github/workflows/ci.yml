@@ -1,0 +1,85 @@
+name: ci
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.ref == 'refs/heads/main' && github.run_id || github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+# jobs skip pull requests from this repository because its pushes already run them
+jobs:
+  fmt:
+    if: github.event_name == 'push' || github.event.pull_request.head.repo.fork
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: install the toolchain
+        run: rustup toolchain install
+      - name: check the formatting
+        run: cargo fmt --check
+
+  clippy:
+    if: github.event_name == 'push' || github.event.pull_request.head.repo.fork
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: install the toolchain
+        run: rustup toolchain install
+      - name: restore the build cache
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - name: run Clippy
+        run: cargo clippy --all-targets --locked -- --deny warnings
+
+  test:
+    name: test ${{ matrix.system.name }} on ${{ matrix.machine.arch }}
+    if: github.event_name == 'push' || github.event.pull_request.head.repo.fork
+    runs-on: ${{ matrix.machine.runner }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        system:
+          - { name: Debian 13, test: debian_13 }
+          - { name: Ubuntu 26.04, test: ubuntu_26_04 }
+        machine:
+          - { arch: x86-64, runner: ubuntu-24.04 }
+          - { arch: ARM64, runner: ubuntu-24.04-arm }
+    env:
+      DOCKER_HOST: unix:///run/podman/podman.sock
+      RUST_TEST_THREADS: 4
+    steps:
+      - name: check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: install the toolchain
+        run: rustup toolchain install
+      - name: restore the build cache
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - name: install Podman
+        run: sudo apt-get update && sudo apt-get install --yes podman
+      - name: load the WireGuard module
+        run: sudo modprobe wireguard
+      - name: start the Podman socket
+        run: |
+          sudo systemctl start podman.socket
+          sudo chmod 755 /run/podman
+          sudo chmod 666 /run/podman/podman.sock
+      - name: run the tests
+        run: cargo test --locked --test ${{ matrix.system.test }}

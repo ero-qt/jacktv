@@ -1,0 +1,177 @@
+use std::{
+    fs,
+    sync::{LazyLock, Mutex, PoisonError},
+    thread,
+    time::Duration,
+};
+
+use testcontainers::{
+    Container, CopyTargetOptions, GenericImage, ImageExt, TestcontainersError,
+    core::{ExecCommand, Mount},
+    runners::SyncRunner,
+};
+
+use super::{
+    NETWORK, Output, build_image, random_secret, read_address, read_unit_values, repo_path, run,
+    run_ok, vpn_server::VpnServer, wait_until,
+};
+
+// only lets 1 environment pull at a time because all environments share the volume with the images
+static PULL_LOCK: Mutex<()> = Mutex::new(());
+
+// only lets 1 environment create its container at a time because Podman can fail with
+// `volume already exists` when 2 containers create the volume with the images at once
+static CREATE_LOCK: Mutex<()> = Mutex::new(());
+
+static IMAGE: LazyLock<GenericImage> = LazyLock::new(|| build_image(crate::CONTAINERFILE));
+
+/// A server that runs systemd and has jacktv's units installed.
+pub(crate) struct Environment {
+    container: Container<GenericImage>,
+    pub(crate) vpn_server: VpnServer,
+    pub(crate) control_key: String,
+    pub(crate) admin_password: String,
+}
+
+impl Environment {
+    /// Boots the server and starts all apps.
+    pub(crate) fn start() -> Self {
+        let environment = Self::boot();
+        environment.run_ok("systemctl start jacktv-jackett");
+        environment.save_jackett_api_key();
+        environment.start_apps();
+
+        environment
+    }
+
+    /// Boots the server without starting a unit.
+    pub(crate) fn boot() -> Self {
+        let vpn_server = VpnServer::start();
+        let control_key = random_secret();
+        let admin_password = random_secret();
+        let database_password = random_secret();
+        let jwt_secret = random_secret();
+
+        let vpn_env = format!(
+            r#"HTTP_CONTROL_SERVER_AUTH_DEFAULT_ROLE={{"auth":"apikey","apikey":"{control_key}"}}"#
+        );
+        let postgres_env = format!("POSTGRES_PASSWORD={database_password}\n");
+        let jackui_env = format!(
+            "JACKUI_PG_PASSWORD={database_password}\n\
+             JACKUI_ADMIN_PASSWORD={admin_password}\n\
+             JACKUI_JWT_SECRET={jwt_secret}\n"
+        );
+
+        let create_lock = CREATE_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
+        let container = IMAGE
+            .clone()
+            .with_network(NETWORK)
+            .with_privileged(true)
+            .with_mount(Mount::volume_mount(
+                "jacktv-test-images",
+                "/var/lib/shared-images",
+            ))
+            .with_copy_to("/etc/containers/systemd", repo_path("deploy"))
+            .with_copy_to(settings_file("vpn.env"), vpn_env)
+            .with_copy_to(settings_file("postgres.env"), postgres_env)
+            .with_copy_to(settings_file("jackui.env"), jackui_env)
+            .with_copy_to(
+                settings_file("wireguard/wg0.conf"),
+                vpn_server.client_config(),
+            )
+            .start()
+            .expect("the environment should start");
+        drop(create_lock);
+
+        let environment = Self {
+            container,
+            vpn_server,
+            control_key,
+            admin_password,
+        };
+        environment.wait_for_systemd();
+        environment.occupy_root_cgroup();
+        environment.start_leak_counter();
+        environment.pull_missing_images();
+
+        environment
+    }
+
+    pub(crate) fn address(&self) -> String {
+        read_address(&self.container)
+    }
+
+    pub(crate) fn run(&self, command: &str) -> Output {
+        run(&self.container, command)
+    }
+
+    pub(crate) fn run_ok(&self, command: &str) -> String {
+        run_ok(&self.container, command)
+    }
+
+    pub(crate) fn unit_state(&self, unit: &str) -> String {
+        self.run_ok(&format!(
+            "systemctl show --property ActiveState --value {unit}"
+        ))
+    }
+
+    pub(crate) fn containers(&self) -> Vec<String> {
+        self.run_ok("podman ps --all --format '{{.Names}}'")
+            .lines()
+            .map(str::to_owned)
+            .collect()
+    }
+
+    fn wait_for_systemd(&self) {
+        wait_until("systemd boots", Duration::from_secs(60), || {
+            let output = self.run("systemctl is-system-running --wait");
+
+            // accepts `degraded` because units like the debugfs mount can't work in a container
+            matches!(output.stdout.trim_end(), "running" | "degraded")
+        });
+    }
+
+    // keeps a process in the root cgroup because Podman turns on the controllers that root-slice.conf
+    // disables whenever the root cgroup is empty
+    fn occupy_root_cgroup(&self) {
+        self.run_ok("sleep infinity > /dev/null 2>&1 &");
+    }
+
+    fn print_logs(&self) -> Result<(), TestcontainersError> {
+        let mut result = self.container.exec(ExecCommand::new([
+            "sh",
+            "-c",
+            "systemctl status --no-pager --full 'jacktv-*'
+             journalctl --no-pager --lines 200 --unit 'jacktv-*'",
+        ]))?;
+        println!("{}", String::from_utf8_lossy(&result.stdout_to_vec()?));
+
+        Ok(())
+    }
+
+    fn pull_missing_images(&self) {
+        let _lock = PULL_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
+
+        for entry in fs::read_dir(repo_path("deploy")).unwrap() {
+            let unit = entry.unwrap().file_name().into_string().unwrap();
+            for image in read_unit_values(&unit, "Image=") {
+                self.run_ok(&format!(
+                    "podman image exists {image} || podman --root /var/lib/shared-images pull --quiet {image}"
+                ));
+            }
+        }
+    }
+}
+
+impl Drop for Environment {
+    fn drop(&mut self) {
+        if thread::panicking() {
+            // ignores errors because a second panic would abort the other tests
+            let _ = self.print_logs();
+        }
+    }
+}
+
+fn settings_file(name: &str) -> CopyTargetOptions {
+    CopyTargetOptions::new(format!("/var/lib/jacktv/{name}")).with_mode(0o600)
+}

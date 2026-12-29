@@ -1,0 +1,19 @@
+[Unit]
+BindsTo=jacktv-vpn.service
+Requires=jacktv-postgres.service
+After=jacktv-vpn.service jacktv-postgres.service
+
+[Container]
+ContainerName=jacktv-jackui
+Image=ghcr.io/lgldsilva/jackui:v0.137.0@sha256:80b27551c5706432aee2368dcc42e58a4061d878f34146ede1567fadb2e72b83
+Pod=jacktv.pod
+StartWithPod=false
+
+Volume=jacktv-jackui:/data:U
+
+EnvironmentFile=/var/lib/jacktv/jackui.env
+Environment=JACKETT_URL=http://localhost:9117
+Environment=JACKUI_PG_HOST=localhost
+
+# uses the stop time from JackUI's docker-compose.yml because JackUI finishes its uploads and transfers first
+StopTimeout=75

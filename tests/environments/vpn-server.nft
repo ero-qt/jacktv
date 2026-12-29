@@ -1,0 +1,17 @@
+# `nft --define` sets the addresses `$server` and `$client` inside the tunnel and the address
+# `$ping_target` of Gluetun's health check
+
+table ip nat {
+    chain prerouting {
+        type nat hook prerouting priority dstnat
+
+        # answers the pings of Gluetun's health check because GitHub's runners block outgoing pings
+        iifname wg0 ip daddr $ping_target icmp type echo-request dnat to $server
+    }
+
+    chain postrouting {
+        type nat hook postrouting priority srcnat
+
+        oifname eth0 ip saddr $client masquerade
+    }
+}

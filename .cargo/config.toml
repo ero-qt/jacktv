@@ -1,0 +1,3 @@
+[env]
+# only runs 1 test at a time by default because each test needs about 1.2 GB of memory
+RUST_TEST_THREADS = "1"
