@@ -46,6 +46,41 @@ jobs:
       - name: run Clippy
         run: cargo clippy --all-targets --locked -- --deny warnings
 
+  service:
+    name: test the setup page
+    if: github.event_name == 'push' || github.event.pull_request.head.repo.fork
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: install the toolchain
+        run: rustup toolchain install
+      - name: restore the build cache
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - name: install Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: web/.node-version
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - name: install the web packages
+        working-directory: web
+        run: npm ci
+      - name: check the page
+        working-directory: web
+        run: npm run check
+      - name: test the page
+        working-directory: web
+        run: npm test
+      - name: build the page
+        working-directory: web
+        run: npm run build
+      - name: test the service
+        run: cargo test --locked --release --test service
+
   test:
     name: test ${{ matrix.system.name }} on ${{ matrix.machine.arch }}
     if: github.event_name == 'push' || github.event.pull_request.head.repo.fork

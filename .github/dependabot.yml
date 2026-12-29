@@ -17,6 +17,14 @@ updates:
       packages:
         patterns: ['*']
 
+  - package-ecosystem: npm
+    directory: /web
+    schedule:
+      interval: weekly
+    groups:
+      packages:
+        patterns: ['*']
+
   - package-ecosystem: docker
     directory: /tests/environments
     schedule:

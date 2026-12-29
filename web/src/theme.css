@@ -1,0 +1,17 @@
+@import 'tailwindcss';
+@source not './**/*.test.ts';
+
+@theme {
+  --font-sans: system-ui, sans-serif;
+
+  --color-page: light-dark(#fff, #000);
+  --color-ink: light-dark(#000, #fff);
+}
+
+:root {
+  color-scheme: light dark;
+}
+
+body {
+  @apply bg-page font-sans text-ink;
+}
