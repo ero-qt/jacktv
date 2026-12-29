@@ -36,6 +36,8 @@
   --radius-field: 10px;
   --spacing-strip: 8px;
   --container-view: 400px;
+  /* keeps the heading in place when an error makes the page longer */
+  --spacing-page-top: 20vh;
 
   --transition-duration-bar: 450ms;
   --transition-delay-step: 180ms;
@@ -54,6 +56,7 @@ body {
   @apply flex min-h-dvh flex-col bg-page font-sans text-ink;
 }
 
-:focus-visible {
+:focus-visible,
+label:has(:focus-visible) {
   @apply outline-3 outline-offset-3 outline-current;
 }

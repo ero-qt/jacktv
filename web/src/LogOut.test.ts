@@ -1,7 +1,7 @@
 import { fireEvent, render, screen, waitFor } from '@testing-library/svelte';
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 
-import LoggedIn from './LoggedIn.svelte';
+import LogOut from './LogOut.svelte';
 
 const fetch = vi.fn<typeof globalThis.fetch>();
 const onloggedout = vi.fn();
@@ -17,7 +17,7 @@ afterEach(() => {
 });
 
 function pressButton() {
-  render(LoggedIn, { name: 'ada', onloggedout, onfailed });
+  render(LogOut, { onloggedout, onfailed });
 
   return fireEvent.click(screen.getByRole('button', { name: 'Log out' }));
 }

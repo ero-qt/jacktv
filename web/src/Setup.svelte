@@ -1,14 +1,12 @@
 <script lang="ts">
   import AccountForm from './AccountForm.svelte';
-  import LoggedIn from './LoggedIn.svelte';
+  import LogOut from './LogOut.svelte';
   import LoginForm from './LoginForm.svelte';
   import Strip from './Strip.svelte';
-  import {
-    checkLink,
-    readAccount,
-    type Account,
-    type RequestFailure,
-  } from './account';
+  import VpnForm from './VpnForm.svelte';
+  import { checkLink, readAccount } from './account';
+  import type { RequestFailure } from './request';
+  import { findVpnFile, type FindResult } from './vpn';
 
   interface Message {
     title: string;
@@ -16,7 +14,12 @@
   }
 
   type Screen =
-    'account-form' | 'login-form' | { account: Account } | { message: Message };
+    | 'account-form'
+    | 'login-form'
+    | 'vpn-form'
+    | 'vpn-saved'
+    | { friendName: string }
+    | { message: Message };
 
   const invalidLink: Screen = {
     message: {
@@ -27,7 +30,7 @@
   const cookieNotSaved: Screen = {
     message: {
       title: 'Login failed',
-      detail: "The browser didn't save the session cookie.",
+      detail: 'The browser didn’t save the session cookie.',
     },
   };
 
@@ -36,9 +39,18 @@
   history.replaceState(null, '', location.pathname + location.search);
 
   let screen = $state<Screen>();
-  const finished = $derived(
-    typeof screen === 'object' && 'account' in screen ? 1 : 0,
+  const loggedIn = $derived(
+    screen === 'vpn-form' ||
+      screen === 'vpn-saved' ||
+      (typeof screen === 'object' && 'friendName' in screen),
   );
+  const finished = $derived(screen === 'vpn-saved' ? 2 : loggedIn ? 1 : 0);
+
+  const vpnScreens: Record<FindResult, Screen> = {
+    saved: 'vpn-saved',
+    not_saved: 'vpn-form',
+    logged_out: 'login-form',
+  };
 
   if (code) {
     checkLink(code).then(
@@ -52,7 +64,13 @@
   async function showAccount(withoutSession: Screen) {
     try {
       const account = await readAccount();
-      screen = account ? { account } : withoutSession;
+      if (!account) {
+        screen = withoutSession;
+      } else if (account.admin) {
+        screen = vpnScreens[await findVpnFile()];
+      } else {
+        screen = { friendName: account.name };
+      }
     } catch (failure) {
       showFailure(failure as RequestFailure);
     }
@@ -67,8 +85,16 @@
 <svelte:window onhashchange={() => location.reload()} />
 
 <Strip {finished} />
+{#if loggedIn}
+  <header class="absolute top-strip right-0 px-5 pt-3">
+    <LogOut
+      onloggedout={() => (screen = 'login-form')}
+      onfailed={showFailure}
+    />
+  </header>
+{/if}
 <main
-  class="grid grow content-center justify-items-center px-5 pt-8 pb-12 text-body"
+  class="mt-page-top grid grow content-start justify-items-center px-5 pb-12 text-body"
 >
   <div class="w-full max-w-view">
     {#if screen === 'account-form'}
@@ -83,12 +109,18 @@
         onloggedin={() => showAccount(cookieNotSaved)}
         onfailed={showFailure}
       />
-    {:else if screen && 'account' in screen}
-      <LoggedIn
-        name={screen.account.name}
+    {:else if screen === 'vpn-form'}
+      <VpnForm
+        onsaved={() => (screen = 'vpn-saved')}
         onloggedout={() => (screen = 'login-form')}
         onfailed={showFailure}
       />
+    {:else if screen === 'vpn-saved'}
+      <h1 class="font-title text-title text-balance">VPN file saved</h1>
+    {:else if screen && 'friendName' in screen}
+      <h1 class="font-title text-title text-balance wrap-anywhere">
+        Logged in as {screen.friendName}
+      </h1>
     {:else if screen}
       <h1 class="font-title text-title text-balance">{screen.message.title}</h1>
       {#if screen.message.detail}

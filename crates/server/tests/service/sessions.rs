@@ -61,7 +61,7 @@ impl Server {
         send(self.app.clone(), request).await
     }
 
-    async fn log_out(&self, token: &str) -> Answer {
+    pub(crate) async fn log_out(&self, token: &str) -> Answer {
         let request = Request::post("/api/logout")
             .header(header::COOKIE, format!("{SESSION_COOKIE}={token}"))
             .body(Body::empty())

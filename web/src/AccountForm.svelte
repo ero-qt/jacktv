@@ -4,8 +4,8 @@
     createAccount,
     type AccountField,
     type CreateResult,
-    type RequestFailure,
   } from './account';
+  import type { RequestFailure } from './request';
 
   interface Props {
     code: string;
@@ -17,8 +17,8 @@
   let { code, oncreated, oninvalid, onfailed }: Props = $props();
 
   const wrongTexts: Record<AccountField, string> = {
-    name: 'Name is missing',
-    password: 'Password needs at least 12 characters',
+    name: 'Enter a name',
+    password: 'Enter at least 12 characters',
   };
 
   let errors = $state<Partial<Record<AccountField, string>>>({});
@@ -39,7 +39,7 @@
     } else {
       errors =
         result === 'name_taken'
-          ? { name: 'Name is already taken' }
+          ? { name: 'Already taken' }
           : Object.fromEntries(
               result.wrong.map((field) => [field, wrongTexts[field]]),
             );
@@ -51,6 +51,6 @@
   title="Create your account"
   button="Create account"
   passwordAutocomplete="new-password"
-  {errors}
+  bind:errors
   onsubmit={submit}
 />

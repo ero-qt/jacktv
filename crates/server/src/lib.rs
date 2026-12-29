@@ -4,12 +4,14 @@ mod links;
 mod page;
 mod private_file;
 mod sessions;
+mod vpn;
 
 use std::{io, path::PathBuf, sync::Arc, time::Duration};
 
 use axum::{
     Json, Router,
-    extract::{State, rejection::JsonRejection},
+    body::Bytes,
+    extract::{FromRequest, Request, State, rejection::JsonRejection},
     http::{HeaderValue, StatusCode, header},
     middleware::map_response,
     response::{self, IntoResponse, Response},
@@ -26,6 +28,8 @@ pub use links::LINKS_DIR;
 use page::show_file;
 pub use sessions::SESSIONS_FILE;
 use sessions::{SESSION_LENGTH, Sessions};
+pub use vpn::VPN_FILE;
+use vpn::{VpnFile, missing_keys};
 
 // browsers only store a `__Host-` cookie if it is `Secure`, has the path `/` and doesn't have
 // a domain
@@ -46,11 +50,13 @@ const WRONG_LOGIN_WAIT: Duration = Duration::from_secs(1);
 struct Service {
     accounts: Accounts,
     sessions: Sessions,
+    vpn_file: VpnFile,
 }
 
 pub fn app(data_dir: PathBuf) -> Router {
     let service = Service {
         sessions: Sessions::new(&data_dir),
+        vpn_file: VpnFile::new(&data_dir),
         accounts: Accounts::new(data_dir),
     };
 
@@ -60,6 +66,7 @@ pub fn app(data_dir: PathBuf) -> Router {
         .route("/login", post(log_in))
         .route("/logout", post(log_out))
         .route("/me", get(show_account))
+        .route("/vpn/file", get(find_vpn_file).put(save_vpn_file))
         .fallback(|| async { StatusCode::NOT_FOUND })
         .layer(map_response(forbid_caching))
         .with_state(Arc::new(service));
@@ -183,6 +190,57 @@ async fn show_account(
     State(service): State<Arc<Service>>,
     cookies: CookieJar,
 ) -> response::Result<(CookieJar, Json<Profile>)> {
+    let (cookies, profile) = visit(&service, cookies).await?;
+
+    Ok((cookies, Json(profile)))
+}
+
+async fn find_vpn_file(
+    State(service): State<Arc<Service>>,
+    cookies: CookieJar,
+) -> response::Result<(StatusCode, CookieJar)> {
+    let cookies = visit_as_admin(&service, cookies).await?;
+
+    let exists = run_blocking(move || Ok(service.vpn_file.exists()?)).await?;
+    let status = if exists {
+        StatusCode::NO_CONTENT
+    } else {
+        StatusCode::NOT_FOUND
+    };
+
+    Ok((status, cookies))
+}
+
+async fn save_vpn_file(
+    State(service): State<Arc<Service>>,
+    cookies: CookieJar,
+    request: Request,
+) -> response::Result<(StatusCode, CookieJar)> {
+    let cookies = visit_as_admin(&service, cookies).await?;
+    // reads the file after the check because anyone could otherwise fill the memory
+    let content = Bytes::from_request(request, &())
+        .await
+        .map_err(|rejection| (rejection.status(), cookies.clone()))?;
+    // checks again because the session can end while the browser sends the file
+    let cookies = visit_as_admin(&service, cookies).await?;
+
+    let missing = missing_keys(&content);
+    if !missing.is_empty() {
+        let answer = Json(json!({ "missing": missing }));
+        return Err((StatusCode::UNPROCESSABLE_ENTITY, cookies, answer).into());
+    }
+
+    run_blocking(move || Ok(service.vpn_file.save(&content)?)).await?;
+
+    Ok((StatusCode::NO_CONTENT, cookies))
+}
+
+/// Finds the account of the session and moves the session's end.
+async fn visit(
+    service: &Arc<Service>,
+    cookies: CookieJar,
+) -> response::Result<(CookieJar, Profile)> {
+    let service = Arc::clone(service);
     let token = session_token(&cookies).ok_or(StatusCode::UNAUTHORIZED)?;
 
     let (profile, moved_token) = run_blocking(move || {
@@ -203,7 +261,17 @@ async fn show_account(
         Some(token) => cookies.add(session_cookie(token)),
         None => cookies,
     };
-    Ok((cookies, Json(profile)))
+    Ok((cookies, profile))
+}
+
+async fn visit_as_admin(service: &Arc<Service>, cookies: CookieJar) -> response::Result<CookieJar> {
+    let (cookies, profile) = visit(service, cookies).await?;
+
+    if profile.admin {
+        Ok(cookies)
+    } else {
+        Err((StatusCode::FORBIDDEN, cookies).into())
+    }
 }
 
 fn session_token(cookies: &CookieJar) -> Option<String> {

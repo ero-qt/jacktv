@@ -1,11 +1,7 @@
+import { send, serverError, type RequestContent } from './request';
+
 const accountFields = ['name', 'password'] as const;
 export type AccountField = (typeof accountFields)[number];
-
-/** Error of the whole form, with the field that gets the focus. */
-export interface FormError {
-  text: string;
-  focus: AccountField;
-}
 
 export type CreateResult =
   'created' | 'invalid_link' | 'name_taken' | { wrong: AccountField[] };
@@ -15,18 +11,9 @@ export interface Account {
   admin: boolean;
 }
 
-export class RequestFailure extends Error {
-  constructor(
-    readonly title: string,
-    readonly detail: string,
-  ) {
-    super(detail);
-  }
-}
-
 export async function checkLink(code: string): Promise<boolean> {
   const request = 'POST /api/links/check';
-  const response = await send(request, { code });
+  const response = await send(request, json({ code }));
 
   switch (response.status) {
     case 204:
@@ -44,7 +31,7 @@ export async function createAccount(
   password: string,
 ): Promise<CreateResult> {
   const request = 'POST /api/accounts';
-  const response = await send(request, { code, name, password });
+  const response = await send(request, json({ code, name, password }));
 
   switch (response.status) {
     case 201:
@@ -67,7 +54,7 @@ export async function createAccount(
 
 export async function logIn(name: string, password: string): Promise<boolean> {
   const request = 'POST /api/login';
-  const response = await send(request, { name, password });
+  const response = await send(request, json({ name, password }));
 
   switch (response.status) {
     case 204:
@@ -120,25 +107,6 @@ function hasWrongFields(answer: any): answer is { wrong: AccountField[] } {
   );
 }
 
-async function send(request: string, body?: object): Promise<Response> {
-  const [method, address] = request.split(' ');
-
-  try {
-    return await fetch(address, {
-      method,
-      ...(body && {
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(body),
-      }),
-    });
-  } catch {
-    throw new RequestFailure('Server unreachable', `${request} got no answer`);
-  }
-}
-
-function serverError(request: string, response: Response): RequestFailure {
-  return new RequestFailure(
-    'Server error',
-    `${request} returned ${response.status}`,
-  );
+function json(value: object): RequestContent {
+  return { type: 'application/json', body: JSON.stringify(value) };
 }

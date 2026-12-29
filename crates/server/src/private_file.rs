@@ -27,8 +27,13 @@ pub(crate) fn read<T: DeserializeOwned + Default>(path: &Path) -> io::Result<T> 
     }
 }
 
-/// Replaces a JSON file in 1 step. Only the user that runs the program can read the file.
+/// Replaces a JSON file like `save_bytes`.
 pub(crate) fn save<T: Serialize + ?Sized>(path: &Path, value: &T) -> io::Result<()> {
+    save_bytes(path, &serde_json::to_vec_pretty(value)?)
+}
+
+/// Replaces a file in 1 step. Only the user that runs the program can read the file.
+pub(crate) fn save_bytes(path: &Path, content: &[u8]) -> io::Result<()> {
     let temporary_path = path.with_added_extension("new");
 
     // removes a leftover file first because `mode` only applies to new files
@@ -41,7 +46,7 @@ pub(crate) fn save<T: Serialize + ?Sized>(path: &Path, value: &T) -> io::Result<
         .create_new(true)
         .mode(0o600)
         .open(&temporary_path)?;
-    temporary_file.write_all(&serde_json::to_vec_pretty(value)?)?;
+    temporary_file.write_all(content)?;
     temporary_file.sync_all()?;
 
     fs::rename(&temporary_path, path)

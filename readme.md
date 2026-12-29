@@ -50,7 +50,7 @@ Put these variables in the `.env` files in `/var/lib/jacktv`:
 > [!IMPORTANT]
 > Without `HTTP_CONTROL_SERVER_AUTH_DEFAULT_ROLE`, every program on the server can stop the VPN through port 8000.
 
-Save the WireGuard config of your VPN provider as `/var/lib/jacktv/wireguard/wg0.conf`. `Endpoint` has to be an IP address.
+Save the WireGuard config of your VPN provider as `/var/lib/jacktv/wireguard/wg0.conf` or add it as an admin on the [setup page](#setup-page). `Endpoint` has to be an IP address.
 
 ## Install
 
@@ -82,7 +82,7 @@ The units don't start at boot.
 
 ## Setup page
 
-You create an account on the setup page with a one-time link and log in there with its name and password. The first account is an admin. You need [Rust](https://rust-lang.org), [Node.js](https://nodejs.org) 26 and [just](https://just.systems) to build `jacktv`.
+You create an account on the setup page with a one-time link and log in there with its name and password. The first account is an admin and can add the VPN's WireGuard file there. You need [Rust](https://rust-lang.org), [Node.js](https://nodejs.org) 26 and [just](https://just.systems) to build `jacktv`.
 
 ```sh
 just setup  # installs the web packages
@@ -90,7 +90,7 @@ just build
 target/release/jacktv
 ```
 
-The user that runs `jacktv` needs write access to `/var/lib/jacktv`. Create a link as that user:
+The user that runs `jacktv` needs write access to `/var/lib/jacktv` and its `wireguard` folder. Create a link as that user:
 
 ```sh
 code=$(od -An -v -N32 -tx1 /dev/urandom | tr -d ' \n')
@@ -108,8 +108,9 @@ Open `http://127.0.0.1:8080` without a code to log in again. The setup page show
 | `links/<SHA-256 of the code>` | empty, makes the link valid until it's used |
 | `accounts.json` | names, admin rights, random IDs, Argon2id password hashes and the hash of each account's link |
 | `sessions.json` | SHA-256 of each session's token, the ID of the session's account and the time of the last visit |
+| `wireguard/wg0.conf` | WireGuard file with your private key, unchanged |
 
-| Address | JSON body | Status |
+| Address | Body | Status |
 |---|---|---|
 | `GET /` | | 200 with the setup page |
 | `POST /api/links/check` | `code` | 204 for a valid link or 404 for an invalid link |
@@ -117,8 +118,10 @@ Open `http://127.0.0.1:8080` without a code to log in again. The setup page show
 | `POST /api/login` | `name`, `password` | 204 with a session cookie or 401 after 1 second for a wrong name or password |
 | `POST /api/logout` | | 204, also without a session |
 | `GET /api/me` | | 200 with `name` and `admin` of the logged-in account or 401 without a session |
+| `GET /api/vpn/file` | | 204 if the WireGuard file exists, 404 if it doesn't, 401 without a session or 403 for an account that isn't an admin |
+| `PUT /api/vpn/file` | WireGuard file | 204 for a saved file, 401 without a session, 403 for an account that isn't an admin, 413 for too large a file or 422 with the missing keys in `missing` |
 
-The `/api` addresses return status 500 when `jacktv` can't read or write its files.
+The `POST` bodies are JSON. If a value in the body is missing or isn't text, the address returns status 422 without a body. The `/api` addresses return status 500 when `jacktv` can't read or write its files.
 
 ## Checks
 

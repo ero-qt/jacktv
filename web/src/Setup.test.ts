@@ -75,14 +75,14 @@ describe('no link in address', () => {
     history.replaceState(null, '', '/');
   });
 
-  test('logged in: shows name', async () => {
-    answerWith(200, { name: 'ada', admin: true });
+  test('logged in as friend: shows name', async () => {
+    answerWith(200, { name: 'bob', admin: false });
     render(Setup);
 
     expect((await screen.findByRole('heading')).textContent).toBe(
-      'Logged in as ada',
+      'Logged in as bob',
     );
-    expect(screen.getByRole('button').textContent.trim()).toBe('Log out');
+    expect(screen.getByRole('button', { name: 'Log out' })).toBeTruthy();
     expect(litBars()).toBe(1);
     expect(fetch.mock.calls).toEqual([['/api/me', { method: 'GET' }]]);
   });
@@ -131,7 +131,7 @@ describe('no link in address', () => {
   });
 
   test.each([
-    ['cookie saved: shows name', 200, 'Logged in as ada', 1],
+    ['cookie saved: shows name', 200, 'Logged in as bob', 1],
     ['cookie not saved: shows Login failed', 401, 'Login failed', 0],
   ])('name and password right, %s', async (_, status, title, bars) => {
     answerWith(401);
@@ -142,7 +142,7 @@ describe('no link in address', () => {
       target: { value: 'long password' },
     });
     answerWith(204);
-    answerWith(status, { name: 'ada', admin: true });
+    answerWith(status, { name: 'bob', admin: false });
     await fireEvent.click(screen.getByRole('button'));
 
     expect(await screen.findByText(title)).toBeTruthy();
@@ -150,7 +150,7 @@ describe('no link in address', () => {
   });
 
   test('logged out: shows Log in', async () => {
-    answerWith(200, { name: 'ada', admin: true });
+    answerWith(200, { name: 'bob', admin: false });
     render(Setup);
     const button = await screen.findByRole('button', { name: 'Log out' });
     answerWith(204);
@@ -158,6 +158,143 @@ describe('no link in address', () => {
 
     expect(await screen.findByLabelText('Name')).toBeTruthy();
     expect(screen.getByRole('heading').textContent).toBe('Log in');
+    expect(litBars()).toBe(0);
+  });
+});
+
+describe('logged in as admin', () => {
+  beforeEach(() => {
+    history.replaceState(null, '', '/');
+    answerWith(200, { name: 'ada', admin: true });
+  });
+
+  test('no VPN file: shows Add your VPN', async () => {
+    answerWith(404);
+    render(Setup);
+
+    expect((await screen.findByRole('heading')).textContent).toBe(
+      'Add your VPN',
+    );
+    expect(screen.getByRole('button', { name: 'Log out' })).toBeTruthy();
+    expect(litBars()).toBe(1);
+    expect(fetch.mock.calls).toEqual([
+      ['/api/me', { method: 'GET' }],
+      ['/api/vpn/file', { method: 'GET' }],
+    ]);
+  });
+
+  test('VPN file exists: shows VPN file saved', async () => {
+    answerWith(204);
+    render(Setup);
+
+    expect((await screen.findByRole('heading')).textContent).toBe(
+      'VPN file saved',
+    );
+    expect(screen.getByRole('button', { name: 'Log out' })).toBeTruthy();
+    expect(litBars()).toBe(3);
+  });
+
+  test('session ended: shows Log in', async () => {
+    answerWith(401);
+    render(Setup);
+
+    expect((await screen.findByRole('heading')).textContent).toBe('Log in');
+    expect(screen.queryByRole('button', { name: 'Log out' })).toBeNull();
+    expect(litBars()).toBe(0);
+  });
+
+  test('error 500: shows Server error', async () => {
+    answerWith(500);
+    render(Setup);
+
+    expect(await screen.findByText('Server error')).toBeTruthy();
+    expect(screen.getByText('GET /api/vpn/file returned 500')).toBeTruthy();
+  });
+
+  test.each([
+    ['saved: shows VPN file saved', 204, 'VPN file saved', 3],
+    ['session ended: shows Log in', 401, 'Log in', 0],
+    ['error 500: shows Server error', 500, 'Server error', 0],
+  ])('file chosen, %s', async (_, status, title, bars) => {
+    answerWith(404);
+    render(Setup);
+    const input = await screen.findByLabelText(
+      'Drop or choose a WireGuard file',
+    );
+    answerWith(status);
+    await fireEvent.change(input, {
+      target: { files: [new File([''], 'wg.conf')] },
+    });
+
+    expect(await screen.findByRole('heading', { name: title })).toBeTruthy();
+    expect(litBars()).toBe(bars);
+  });
+
+  test('logged out: shows Log in', async () => {
+    answerWith(404);
+    render(Setup);
+    const button = await screen.findByRole('button', { name: 'Log out' });
+    answerWith(204);
+    await fireEvent.click(button);
+
+    expect(await screen.findByLabelText('Name')).toBeTruthy();
+  });
+});
+
+describe('logged out while VPN file is saved', () => {
+  async function startBoth() {
+    history.replaceState(null, '', '/');
+    answerWith(200, { name: 'ada', admin: true });
+    answerWith(404);
+    render(Setup);
+    const input = await screen.findByLabelText(
+      'Drop or choose a WireGuard file',
+    );
+    const save = Promise.withResolvers<Response>();
+    const logout = Promise.withResolvers<Response>();
+
+    fetch.mockReturnValueOnce(save.promise);
+    await fireEvent.change(input, {
+      target: { files: [new File([''], 'wg.conf')] },
+    });
+    await waitFor(() => expect(fetch).toHaveBeenCalledTimes(3));
+    fetch.mockReturnValueOnce(logout.promise);
+    await fireEvent.click(screen.getByRole('button', { name: 'Log out' }));
+
+    return {
+      answerSave: (status: number) =>
+        save.resolve(new Response(null, { status })),
+      answerLogout: () => logout.resolve(new Response(null, { status: 204 })),
+    };
+  }
+
+  test.each([204, 401, 500])(
+    'save answers %i last: shows Log in',
+    async (status) => {
+      const { answerSave, answerLogout } = await startBoth();
+      answerLogout();
+      await screen.findByRole('heading', { name: 'Log in' });
+
+      answerSave(status);
+      await new Promise((done) => setTimeout(done));
+
+      expect(screen.getByRole('heading').textContent).toBe('Log in');
+      expect(litBars()).toBe(0);
+    },
+  );
+
+  test('save answers first: shows Log in', async () => {
+    const { answerSave, answerLogout } = await startBoth();
+    answerSave(204);
+    await screen.findByRole('heading', { name: 'VPN file saved' });
+    expect(
+      screen.getByRole<HTMLButtonElement>('button', { name: 'Log out' })
+        .disabled,
+    ).toBe(true);
+
+    answerLogout();
+
+    await screen.findByRole('heading', { name: 'Log in' });
     expect(litBars()).toBe(0);
   });
 });
@@ -284,12 +421,12 @@ describe('button pressed', () => {
     const { name, password, button } = await showForm();
     answerWith(422, { wrong: ['password'] });
     await fireEvent.click(button);
-    await waitFor(() => expect(document.activeElement).toBe(password));
+    await screen.findByText('Enter at least 12 characters');
 
     answerWith(409);
     await fireEvent.click(button);
 
-    await waitFor(() => expect(document.activeElement).toBe(name));
+    await screen.findByText('Already taken');
     expect(password.hasAttribute('aria-invalid')).toBe(false);
     expect(document.querySelectorAll('p').length).toBe(1);
   });
@@ -316,14 +453,14 @@ describe('button pressed', () => {
     expect(screen.getByText('POST /api/accounts got no answer')).toBeTruthy();
   });
 
-  test('account created: shows name', async () => {
+  test('account created: shows Add your VPN', async () => {
     const { button } = await showForm();
     answerWith(201);
     answerWith(200, { name: 'ada', admin: true });
+    answerWith(404);
     await fireEvent.click(button);
 
-    expect(await screen.findByText('Logged in as ada')).toBeTruthy();
-    expect(fetch.mock.lastCall).toEqual(['/api/me', { method: 'GET' }]);
+    expect(await screen.findByText('Add your VPN')).toBeTruthy();
     expect(screen.queryByLabelText('Name')).toBeNull();
     expect(litBars()).toBe(1);
   });
@@ -336,20 +473,20 @@ describe('button pressed', () => {
 
     expect(await screen.findByText('Login failed')).toBeTruthy();
     expect(
-      screen.getByText("The browser didn't save the session cookie."),
+      screen.getByText('The browser didn’t save the session cookie.'),
     ).toBeTruthy();
     expect(screen.queryByLabelText('Name')).toBeNull();
     expect(litBars()).toBe(0);
   });
 
-  test('both fields wrong: shows errors under them', async () => {
+  test('both fields wrong: shows both errors', async () => {
     const { name, password, button } = await showForm();
     answerWith(422, { wrong: ['name', 'password'] });
     await fireEvent.click(button);
 
     await waitFor(() => expect(document.activeElement).toBe(name));
-    expectError(name, 'Name is missing');
-    expectError(password, 'Password needs at least 12 characters');
+    expectError(name, 'Enter a name');
+    expectError(password, 'Enter at least 12 characters');
   });
 
   test('only password wrong: focuses Password', async () => {
@@ -358,12 +495,12 @@ describe('button pressed', () => {
     await fireEvent.click(button);
 
     await waitFor(() => expect(document.activeElement).toBe(password));
-    expectError(password, 'Password needs at least 12 characters');
+    expectError(password, 'Enter at least 12 characters');
     expect(name.hasAttribute('aria-invalid')).toBe(false);
     expect(name.hasAttribute('aria-describedby')).toBe(false);
   });
 
-  test('name taken: shows Name is already taken', async () => {
+  test('name taken: shows Already taken', async () => {
     const { name, password, button } = await showForm();
     await fireEvent.input(name, { target: { value: 'ada' } });
     await fireEvent.input(password, { target: { value: 'long password' } });
@@ -371,7 +508,7 @@ describe('button pressed', () => {
     await fireEvent.click(button);
 
     await waitFor(() => expect(document.activeElement).toBe(name));
-    expectError(name, 'Name is already taken');
+    expectError(name, 'Already taken');
     expect(name.value).toBe('ada');
     expect(password.value).toBe('long password');
   });

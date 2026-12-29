@@ -215,6 +215,7 @@ mod any_answer {
             ("POST", "/", StatusCode::METHOD_NOT_ALLOWED),
             ("POST", "/api/logout", StatusCode::NO_CONTENT),
             ("GET", "/api/me", StatusCode::UNAUTHORIZED),
+            ("PUT", "/api/vpn/file", StatusCode::UNAUTHORIZED),
             ("POST", "/api/login", StatusCode::UNSUPPORTED_MEDIA_TYPE),
             ("GET", "/api/unknown", StatusCode::NOT_FOUND),
             ("GET", "/api/login", StatusCode::METHOD_NOT_ALLOWED),

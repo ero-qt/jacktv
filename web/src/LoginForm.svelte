@@ -1,11 +1,7 @@
 <script lang="ts">
   import Form from './Form.svelte';
-  import {
-    logIn,
-    type AccountField,
-    type FormError,
-    type RequestFailure,
-  } from './account';
+  import { logIn, type AccountField } from './account';
+  import type { RequestFailure } from './request';
 
   interface Props {
     onloggedin: () => Promise<void>;
@@ -15,13 +11,13 @@
   let { onloggedin, onfailed }: Props = $props();
 
   let errors = $state<Partial<Record<AccountField, string>>>({});
-  let formError = $state<FormError>();
+  let formError = $state<string>();
 
   async function submit(name: string, password: string) {
     formError = undefined;
     errors = {
-      ...(!name.trim() && { name: 'Name is missing' }),
-      ...(!password && { password: 'Password is missing' }),
+      ...(!name.trim() && { name: 'Enter a name' }),
+      ...(!password && { password: 'Enter a password' }),
     };
     if (errors.name || errors.password) {
       return;
@@ -38,7 +34,7 @@
     if (right) {
       await onloggedin();
     } else {
-      formError = { text: 'Wrong name or password', focus: 'password' };
+      formError = 'Wrong name or password';
     }
   }
 </script>
@@ -47,7 +43,7 @@
   title="Log in"
   button="Log in"
   passwordAutocomplete="current-password"
-  {errors}
-  {formError}
+  bind:errors
+  bind:formError
   onsubmit={submit}
 />

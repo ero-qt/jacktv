@@ -1,14 +1,14 @@
 <script lang="ts">
   import { tick } from 'svelte';
 
-  import type { AccountField, FormError } from './account';
+  import type { AccountField } from './account';
 
   interface Props {
     title: string;
     button: string;
     passwordAutocomplete: 'current-password' | 'new-password';
     errors: Partial<Record<AccountField, string>>;
-    formError?: FormError;
+    formError?: string;
     onsubmit: (name: string, password: string) => Promise<void>;
   }
 
@@ -16,8 +16,8 @@
     title,
     button,
     passwordAutocomplete,
-    errors,
-    formError,
+    errors = $bindable(),
+    formError = $bindable(),
     onsubmit,
   }: Props = $props();
 
@@ -37,7 +37,16 @@
     if (errors[field]) {
       return `${field}-error`;
     }
-    return formError && 'form-error';
+    return formError && 'password-error';
+  }
+
+  function errorText(field: AccountField) {
+    return errors[field] ?? (field === 'password' ? formError : undefined);
+  }
+
+  function removeError(field: AccountField) {
+    errors = { ...errors, [field]: undefined };
+    formError = undefined;
   }
 
   async function submit(event: SubmitEvent) {
@@ -56,11 +65,13 @@
     }
 
     await tick();
-    form
-      .querySelector<HTMLInputElement>(
-        formError ? `#${formError.focus}` : '[aria-invalid]',
-      )
-      ?.focus();
+    if (formError) {
+      const password = form.querySelector<HTMLInputElement>('#password')!;
+      password.value = '';
+      password.focus();
+    } else {
+      form.querySelector<HTMLInputElement>('[aria-invalid]')?.focus();
+    }
   }
 </script>
 
@@ -68,7 +79,12 @@
 <form class="mt-7 grid gap-5" novalidate onsubmit={submit}>
   {#each fields as { id, label, type, autocomplete }}
     <div class="grid gap-1.75">
-      <label class="text-label font-semibold" for={id}>{label}</label>
+      <div class="flex items-baseline justify-between gap-3 text-label">
+        <label class="font-semibold" for={id}>{label}</label>
+        {#if errorText(id)}
+          <p id="{id}-error" class="text-note text-bad">{errorText(id)}</p>
+        {/if}
+      </div>
       <!-- keeps names as typed because `Ada` and `ada` are different names -->
       <input
         {id}
@@ -80,15 +96,10 @@
         aria-invalid={errorId(id) ? 'true' : undefined}
         aria-describedby={errorId(id)}
         class="w-full rounded-field border border-line bg-field px-4 py-3 aria-[invalid=true]:border-bad aria-[invalid=true]:inset-ring aria-[invalid=true]:inset-ring-bad"
+        oninput={() => removeError(id)}
       />
-      {#if errors[id]}
-        <p id="{id}-error" class="text-note text-bad">{errors[id]}</p>
-      {/if}
     </div>
   {/each}
-  {#if formError}
-    <p id="form-error" class="text-note text-bad">{formError.text}</p>
-  {/if}
   <button
     class="w-full cursor-pointer rounded-field bg-main px-5 py-3.25 font-semibold text-on-main disabled:cursor-default disabled:opacity-35"
     disabled={running}

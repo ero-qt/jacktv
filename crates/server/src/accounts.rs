@@ -29,7 +29,7 @@ struct Account {
 #[derive(Serialize)]
 pub(crate) struct Profile {
     name: String,
-    admin: bool,
+    pub(crate) admin: bool,
 }
 
 pub(crate) struct Accounts {

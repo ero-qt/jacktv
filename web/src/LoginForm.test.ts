@@ -94,6 +94,8 @@ describe('button pressed', () => {
     await waitFor(() => expect(document.activeElement).toBe(password));
     expectError(name, 'Wrong name or password');
     expectError(password, 'Wrong name or password');
+    expect(name.value).toBe('Ada ');
+    expect(password.value).toBe('');
     expect(document.querySelectorAll('p').length).toBe(1);
     expect(button.disabled).toBe(false);
     expect(onloggedin).not.toHaveBeenCalled();
@@ -103,6 +105,7 @@ describe('button pressed', () => {
     const { password, button } = await showFilledForm();
     for (let attempt = 0; attempt < 2; attempt++) {
       button.focus();
+      await fireEvent.input(password, { target: { value: 'secret' } });
       answerWith(401);
       await fireEvent.click(button);
 
@@ -114,16 +117,31 @@ describe('button pressed', () => {
     expect(fetch).toHaveBeenCalledTimes(2);
   });
 
+  test.each(['Name', 'Password'])(
+    'wrong, then %s typed: removes error from both boxes',
+    async (label) => {
+      const { button } = await showFilledForm();
+      answerWith(401);
+      await fireEvent.click(button);
+      await screen.findByText('Wrong name or password');
+
+      await fireEvent.input(screen.getByLabelText(label), {
+        target: { value: 'a' },
+      });
+
+      expect(document.querySelectorAll('[aria-invalid], p').length).toBe(0);
+    },
+  );
+
   test('wrong, then empty: replaces old error', async () => {
     const { name, password, button } = await showFilledForm();
     answerWith(401);
     await fireEvent.click(button);
     await screen.findByText('Wrong name or password');
 
-    await fireEvent.input(password, { target: { value: '' } });
     await fireEvent.click(button);
 
-    await waitFor(() => expectError(password, 'Password is missing'));
+    await waitFor(() => expectError(password, 'Enter a password'));
     expect(name.hasAttribute('aria-invalid')).toBe(false);
     expect(document.querySelectorAll('p').length).toBe(1);
   });
@@ -134,9 +152,21 @@ describe('button pressed', () => {
     await fireEvent.click(button);
 
     await waitFor(() => expect(document.activeElement).toBe(name));
-    expectError(name, 'Name is missing');
-    expectError(password, 'Password is missing');
+    expectError(name, 'Enter a name');
+    expectError(password, 'Enter a password');
     expect(fetch).not.toHaveBeenCalled();
+  });
+
+  test('empty fields, then name typed: only keeps Password error', async () => {
+    const { name, password, button } = showForm();
+    await fireEvent.click(button);
+    await screen.findByText('Enter a name');
+
+    await fireEvent.input(name, { target: { value: 'a' } });
+
+    expect(screen.queryByText('Enter a name')).toBeNull();
+    expect(name.hasAttribute('aria-invalid')).toBe(false);
+    expectError(password, 'Enter a password');
   });
 
   test('only spaces in Password: posts them', async () => {

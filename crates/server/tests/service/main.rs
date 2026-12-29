@@ -2,6 +2,7 @@ mod accounts;
 mod links;
 mod page;
 mod sessions;
+mod vpn;
 
 use std::{
     fs,

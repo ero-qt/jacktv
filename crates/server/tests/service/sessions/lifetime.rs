@@ -7,7 +7,7 @@ use axum::{
 use serde_json::json;
 
 use super::{DAY, now};
-use crate::{PASSWORD, SESSION_COOKIE, Server, add_link, send, sha256_hex};
+use crate::{PASSWORD, SESSION_COOKIE, Server, add_link, send, sha256_hex, vpn};
 
 mod no_cookie {
     use super::*;
@@ -197,6 +197,31 @@ mod idle_1_day {
 
         assert_eq!(account.token(), login.token());
         assert!(server.sessions()[0]["last_visit"].as_u64().unwrap() >= start);
+    }
+
+    #[tokio::test]
+    async fn vpn_file_moves_end() {
+        let server = Server::with_account().await;
+        let login = server.log_in("ada", PASSWORD).await;
+        let token = login.token();
+
+        server.age_sessions(DAY);
+        let answer = server.find_vpn_file(token).await;
+        assert_eq!(answer.status, StatusCode::NOT_FOUND);
+        assert_eq!(answer.token(), token);
+
+        for (file, status) in [
+            (String::new(), 422),
+            ("#".repeat(3 * 1024 * 1024), 413),
+            (vpn::FILE.to_owned(), 204),
+        ] {
+            server.age_sessions(DAY);
+            let answer = server.save_vpn_file(token, file).await;
+
+            assert_eq!(answer.status, status);
+            assert!(answer.headers.contains_key(header::SET_COOKIE), "{status}");
+            assert_eq!(answer.token(), token);
+        }
     }
 }
 
