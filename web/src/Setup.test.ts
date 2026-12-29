@@ -70,6 +70,98 @@ describe('link in address', () => {
   });
 });
 
+describe('no link in address', () => {
+  beforeEach(() => {
+    history.replaceState(null, '', '/');
+  });
+
+  test('logged in: shows name', async () => {
+    answerWith(200, { name: 'ada', admin: true });
+    render(Setup);
+
+    expect((await screen.findByRole('heading')).textContent).toBe(
+      'Logged in as ada',
+    );
+    expect(screen.getByRole('button').textContent.trim()).toBe('Log out');
+    expect(litBars()).toBe(1);
+    expect(fetch.mock.calls).toEqual([['/api/me', { method: 'GET' }]]);
+  });
+
+  test('not logged in: shows Log in', async () => {
+    answerWith(401);
+    render(Setup);
+
+    expect((await screen.findByRole('heading')).textContent).toBe('Log in');
+    expect(screen.getByLabelText('Name')).toBeTruthy();
+    expect(litBars()).toBe(0);
+    expect(fetch.mock.calls).toEqual([['/api/me', { method: 'GET' }]]);
+  });
+
+  test('error 500: shows Server error', async () => {
+    answerWith(500);
+    render(Setup);
+
+    expect(await screen.findByText('Server error')).toBeTruthy();
+    expect(screen.getByText('GET /api/me returned 500')).toBeTruthy();
+  });
+
+  test('answer cut off: shows Server error', async () => {
+    fetch.mockResolvedValueOnce(new Response('{"name":"ad'));
+    render(Setup);
+
+    expect(await screen.findByText('Server error')).toBeTruthy();
+    expect(screen.getByText('GET /api/me returned 200')).toBeTruthy();
+  });
+
+  test.each(
+    [{}, { name: 'ada' }, { name: 1 }, ['ada'], 'ada'].map((body) => [body]),
+  )('answer %j: shows Server error', async (body) => {
+    answerWith(200, body as object);
+    render(Setup);
+
+    expect(await screen.findByText('Server error')).toBeTruthy();
+  });
+
+  test('server gone: shows Server unreachable', async () => {
+    fetch.mockRejectedValueOnce(new TypeError('Failed to fetch'));
+    render(Setup);
+
+    expect(await screen.findByText('Server unreachable')).toBeTruthy();
+    expect(screen.getByText('GET /api/me got no answer')).toBeTruthy();
+  });
+
+  test.each([
+    ['cookie saved: shows name', 200, 'Logged in as ada', 1],
+    ['cookie not saved: shows Login failed', 401, 'Login failed', 0],
+  ])('name and password right, %s', async (_, status, title, bars) => {
+    answerWith(401);
+    render(Setup);
+    const name = await screen.findByLabelText('Name');
+    await fireEvent.input(name, { target: { value: 'ada' } });
+    await fireEvent.input(screen.getByLabelText('Password'), {
+      target: { value: 'long password' },
+    });
+    answerWith(204);
+    answerWith(status, { name: 'ada', admin: true });
+    await fireEvent.click(screen.getByRole('button'));
+
+    expect(await screen.findByText(title)).toBeTruthy();
+    expect(litBars()).toBe(bars);
+  });
+
+  test('logged out: shows Log in', async () => {
+    answerWith(200, { name: 'ada', admin: true });
+    render(Setup);
+    const button = await screen.findByRole('button', { name: 'Log out' });
+    answerWith(204);
+    await fireEvent.click(button);
+
+    expect(await screen.findByLabelText('Name')).toBeTruthy();
+    expect(screen.getByRole('heading').textContent).toBe('Log in');
+    expect(litBars()).toBe(0);
+  });
+});
+
 describe('new link in open page', () => {
   test('reloads page', async () => {
     answerWith(404);
@@ -105,6 +197,8 @@ describe('valid link', () => {
 
     expect(screen.getByRole('heading').textContent).toBe('Create your account');
     expect(name.autocomplete).toBe('username');
+    expect(name.getAttribute('autocapitalize')).toBe('none');
+    expect(name.getAttribute('spellcheck')).toBe('false');
     expect(password.autocomplete).toBe('new-password');
     expect(password.type).toBe('password');
     expect(button.textContent.trim()).toBe('Create account');
@@ -114,8 +208,7 @@ describe('valid link', () => {
 });
 
 describe('invalid link', () => {
-  test.each(['/#used', '/'])('%s: shows Invalid link', async (address) => {
-    history.replaceState(null, '', address);
+  test('shows Invalid link', async () => {
     answerWith(404);
     render(Setup);
 
@@ -223,15 +316,30 @@ describe('button pressed', () => {
     expect(screen.getByText('POST /api/accounts got no answer')).toBeTruthy();
   });
 
-  test('account created: shows Account created', async () => {
+  test('account created: shows name', async () => {
     const { button } = await showForm();
     answerWith(201);
+    answerWith(200, { name: 'ada', admin: true });
     await fireEvent.click(button);
 
-    expect(await screen.findByText('Account created')).toBeTruthy();
-    expect(document.body.textContent.trim()).toBe('Account created');
+    expect(await screen.findByText('Logged in as ada')).toBeTruthy();
+    expect(fetch.mock.lastCall).toEqual(['/api/me', { method: 'GET' }]);
     expect(screen.queryByLabelText('Name')).toBeNull();
     expect(litBars()).toBe(1);
+  });
+
+  test('account created without session: shows Login failed', async () => {
+    const { button } = await showForm();
+    answerWith(201);
+    answerWith(401);
+    await fireEvent.click(button);
+
+    expect(await screen.findByText('Login failed')).toBeTruthy();
+    expect(
+      screen.getByText("The browser didn't save the session cookie."),
+    ).toBeTruthy();
+    expect(screen.queryByLabelText('Name')).toBeNull();
+    expect(litBars()).toBe(0);
   });
 
   test('both fields wrong: shows errors under them', async () => {

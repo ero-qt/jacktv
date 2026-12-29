@@ -213,9 +213,11 @@ mod any_answer {
             ("GET", script, StatusCode::OK),
             ("GET", "/unknown", StatusCode::NOT_FOUND),
             ("POST", "/", StatusCode::METHOD_NOT_ALLOWED),
-            ("POST", "/api/accounts", StatusCode::UNSUPPORTED_MEDIA_TYPE),
+            ("POST", "/api/logout", StatusCode::NO_CONTENT),
+            ("GET", "/api/me", StatusCode::UNAUTHORIZED),
+            ("POST", "/api/login", StatusCode::UNSUPPORTED_MEDIA_TYPE),
             ("GET", "/api/unknown", StatusCode::NOT_FOUND),
-            ("GET", "/api/accounts", StatusCode::METHOD_NOT_ALLOWED),
+            ("GET", "/api/login", StatusCode::METHOD_NOT_ALLOWED),
         ] {
             let request = Request::builder().method(method).uri(address);
             let request = request.body(Body::empty()).unwrap();

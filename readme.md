@@ -82,7 +82,7 @@ The units don't start at boot.
 
 ## Setup page
 
-You create an account on the setup page with a one-time link. The first account is an admin. You need [Rust](https://rust-lang.org), [Node.js](https://nodejs.org) 26 and [just](https://just.systems) to build `jacktv`.
+You create an account on the setup page with a one-time link and log in there with its name and password. The first account is an admin. You need [Rust](https://rust-lang.org), [Node.js](https://nodejs.org) 26 and [just](https://just.systems) to build `jacktv`.
 
 ```sh
 just setup  # installs the web packages
@@ -99,20 +99,26 @@ touch "/var/lib/jacktv/links/$(printf %s "$code" | sha256sum | cut -d ' ' -f 1)"
 echo "http://127.0.0.1:8080/#$code"
 ```
 
-Anyone who has the link can create the account, so keep it secret until you've used it.
+Anyone who has the link can create the account, so keep it secret until you've used it. Creating the account also logs you in.
+
+Open `http://127.0.0.1:8080` without a code to log in again. The setup page shows `Login failed` if your browser doesn't save its `Secure` cookie on an `http://` address. Names are case-sensitive. A session ends when you log out or about 30 days after your last visit.
 
 | File in `/var/lib/jacktv` | Content |
 |---|---|
 | `links/<SHA-256 of the code>` | empty, makes the link valid until it's used |
-| `accounts.json` | names, admin rights, Argon2id password hashes and the hash of each account's link |
+| `accounts.json` | names, admin rights, random IDs, Argon2id password hashes and the hash of each account's link |
+| `sessions.json` | SHA-256 of each session's token, the ID of the session's account and the time of the last visit |
 
 | Address | JSON body | Status |
 |---|---|---|
 | `GET /` | | 200 with the setup page |
 | `POST /api/links/check` | `code` | 204 for a valid link or 404 for an invalid link |
-| `POST /api/accounts` | `code`, `name`, `password` | 201, 404 for an invalid link, 409 for a taken name or 422 for a missing name or a password under 12 characters, with `name`, `password` or both in `wrong` |
+| `POST /api/accounts` | `code`, `name`, `password` | 201 with a session cookie, 404 for an invalid link, 409 for a taken name or 422 for a missing name or a password under 12 characters, with `name`, `password` or both in `wrong` |
+| `POST /api/login` | `name`, `password` | 204 with a session cookie or 401 after 1 second for a wrong name or password |
+| `POST /api/logout` | | 204, also without a session |
+| `GET /api/me` | | 200 with `name` and `admin` of the logged-in account or 401 without a session |
 
-Both `POST` addresses return status 500 when `jacktv` can't read or write its files.
+The `/api` addresses return status 500 when `jacktv` can't read or write its files.
 
 ## Checks
 

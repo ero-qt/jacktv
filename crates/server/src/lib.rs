@@ -1,8 +1,11 @@
 mod accounts;
+mod hex;
 mod links;
 mod page;
+mod private_file;
+mod sessions;
 
-use std::{io, path::PathBuf, sync::Arc};
+use std::{io, path::PathBuf, sync::Arc, time::Duration};
 
 use axum::{
     Json, Router,
@@ -12,14 +15,21 @@ use axum::{
     response::{self, IntoResponse, Response},
     routing::{get, post},
 };
+use axum_extra::extract::cookie::{Cookie, CookieJar, SameSite};
 use serde::Deserialize;
 use serde_json::json;
-use tokio::task::spawn_blocking;
+use tokio::{task::spawn_blocking, time::sleep};
 
 pub use accounts::ACCOUNTS_FILE;
-use accounts::{AccountError, Accounts};
+use accounts::{Accounts, Profile};
 pub use links::LINKS_DIR;
 use page::show_file;
+pub use sessions::SESSIONS_FILE;
+use sessions::{SESSION_LENGTH, Sessions};
+
+// browsers only store a `__Host-` cookie if it is `Secure`, has the path `/` and doesn't have
+// a domain
+const SESSION_COOKIE: &str = "__Host-jacktv";
 
 // sets `base-uri`, `form-action` and `frame-ancestors` too because they don't fall back to
 // `default-src`
@@ -31,13 +41,28 @@ const CONTENT_SECURITY_POLICY: &str = "default-src 'none'; \
     form-action 'none'; \
     frame-ancestors 'none'";
 
+const WRONG_LOGIN_WAIT: Duration = Duration::from_secs(1);
+
+struct Service {
+    accounts: Accounts,
+    sessions: Sessions,
+}
+
 pub fn app(data_dir: PathBuf) -> Router {
+    let service = Service {
+        sessions: Sessions::new(&data_dir),
+        accounts: Accounts::new(data_dir),
+    };
+
     let api = Router::new()
         .route("/links/check", post(check_link))
         .route("/accounts", post(create_account))
+        .route("/login", post(log_in))
+        .route("/logout", post(log_out))
+        .route("/me", get(show_account))
         .fallback(|| async { StatusCode::NOT_FOUND })
         .layer(map_response(forbid_caching))
-        .with_state(Arc::new(Accounts::new(data_dir)));
+        .with_state(Arc::new(service));
 
     Router::new()
         // uses `nest_service` because `nest` leaves `/api/` to the page
@@ -72,11 +97,11 @@ struct Link {
 }
 
 async fn check_link(
-    State(accounts): State<Arc<Accounts>>,
+    State(service): State<Arc<Service>>,
     link: Result<Json<Link>, JsonRejection>,
 ) -> response::Result<StatusCode> {
     let link = read_body(link)?;
-    run_blocking(move || accounts.check_link(&link.code)).await?;
+    run_blocking(move || service.accounts.check_link(&link.code)).await?;
 
     Ok(StatusCode::NO_CONTENT)
 }
@@ -89,13 +114,116 @@ struct NewAccount {
 }
 
 async fn create_account(
-    State(accounts): State<Arc<Accounts>>,
+    State(service): State<Arc<Service>>,
+    cookies: CookieJar,
     account: Result<Json<NewAccount>, JsonRejection>,
-) -> response::Result<StatusCode> {
-    let account = read_body(account)?;
-    run_blocking(move || accounts.create(&account.code, &account.name, &account.password)).await?;
+) -> response::Result<(StatusCode, CookieJar)> {
+    let NewAccount {
+        code,
+        name,
+        password,
+    } = read_body(account)?;
+    let old_token = session_token(&cookies);
 
-    Ok(StatusCode::CREATED)
+    let token = run_blocking(move || {
+        let account = service.accounts.create(&code, &name, &password)?;
+        Ok(service.sessions.start(&account, old_token.as_deref())?)
+    })
+    .await?;
+
+    Ok((StatusCode::CREATED, cookies.add(session_cookie(token))))
+}
+
+#[derive(Deserialize)]
+struct Login {
+    name: String,
+    password: String,
+}
+
+async fn log_in(
+    State(service): State<Arc<Service>>,
+    cookies: CookieJar,
+    login: Result<Json<Login>, JsonRejection>,
+) -> response::Result<(StatusCode, CookieJar)> {
+    let login = read_body(login)?;
+    let old_token = session_token(&cookies);
+
+    let token = run_blocking(move || {
+        let Some(account) = service.accounts.log_in(&login.name, &login.password)? else {
+            return Ok(None);
+        };
+        let token = service.sessions.start(&account, old_token.as_deref())?;
+        Ok(Some(token))
+    })
+    .await?;
+
+    let Some(token) = token else {
+        sleep(WRONG_LOGIN_WAIT).await;
+        return Err(StatusCode::UNAUTHORIZED.into());
+    };
+
+    Ok((StatusCode::NO_CONTENT, cookies.add(session_cookie(token))))
+}
+
+async fn log_out(
+    State(service): State<Arc<Service>>,
+    cookies: CookieJar,
+) -> response::Result<(StatusCode, CookieJar)> {
+    if let Some(token) = session_token(&cookies) {
+        run_blocking(move || Ok(service.sessions.end(&token)?)).await?;
+    }
+
+    // changes nothing if the request had no cookie, because other websites could otherwise log
+    // people out
+    let cookies = cookies.remove(session_cookie(String::new()));
+    Ok((StatusCode::NO_CONTENT, cookies))
+}
+
+async fn show_account(
+    State(service): State<Arc<Service>>,
+    cookies: CookieJar,
+) -> response::Result<(CookieJar, Json<Profile>)> {
+    let token = session_token(&cookies).ok_or(StatusCode::UNAUTHORIZED)?;
+
+    let (profile, moved_token) = run_blocking(move || {
+        let Some(visit) = service.sessions.visit(&token)? else {
+            return Ok(None);
+        };
+        let Some(profile) = service.accounts.find(&visit.account)? else {
+            service.sessions.end(&token)?;
+            return Ok(None);
+        };
+        Ok(Some((profile, visit.moved.then_some(token))))
+    })
+    .await?
+    .ok_or(StatusCode::UNAUTHORIZED)?;
+
+    // sends the cookie again because its `Max-Age` has to move with the end of the session
+    let cookies = match moved_token {
+        Some(token) => cookies.add(session_cookie(token)),
+        None => cookies,
+    };
+    Ok((cookies, Json(profile)))
+}
+
+fn session_token(cookies: &CookieJar) -> Option<String> {
+    cookies
+        .get(SESSION_COOKIE)
+        .map(|cookie| cookie.value().to_owned())
+}
+
+fn session_cookie(token: String) -> Cookie<'static> {
+    let max_age = SESSION_LENGTH
+        .try_into()
+        .expect("30 days fit into a cookie's duration");
+
+    Cookie::build((SESSION_COOKIE, token))
+        .secure(true)
+        .http_only(true)
+        .same_site(SameSite::Strict)
+        .path("/")
+        .max_age(max_age)
+        .build()
 }
 
 fn read_body<T>(body: Result<Json<T>, JsonRejection>) -> Result<T, StatusCode> {
@@ -104,13 +232,26 @@ fn read_body<T>(body: Result<Json<T>, JsonRejection>) -> Result<T, StatusCode> {
         .map_err(|rejection| rejection.status())
 }
 
-async fn run_blocking(
-    work: impl FnOnce() -> Result<(), AccountError> + Send + 'static,
-) -> Result<(), AccountError> {
+async fn run_blocking<T: Send + 'static>(
+    work: impl FnOnce() -> Result<T, ApiError> + Send + 'static,
+) -> Result<T, ApiError> {
     spawn_blocking(work).await.map_err(io::Error::from)?
 }
 
-impl IntoResponse for AccountError {
+pub(crate) enum ApiError {
+    InvalidLink,
+    WrongInput { name: bool, password: bool },
+    NameTaken,
+    Internal(io::Error),
+}
+
+impl From<io::Error> for ApiError {
+    fn from(error: io::Error) -> Self {
+        Self::Internal(error)
+    }
+}
+
+impl IntoResponse for ApiError {
     fn into_response(self) -> Response {
         match self {
             Self::InvalidLink => StatusCode::NOT_FOUND.into_response(),
@@ -128,7 +269,7 @@ impl IntoResponse for AccountError {
             }
             Self::NameTaken => StatusCode::CONFLICT.into_response(),
             Self::Internal(error) => {
-                eprintln!("can't check the link or create the account: {error}");
+                eprintln!("internal error: {error}");
                 StatusCode::INTERNAL_SERVER_ERROR.into_response()
             }
         }

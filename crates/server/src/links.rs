@@ -1,6 +1,6 @@
 use std::path::{Path, PathBuf};
 
-use sha2::{Digest, Sha256};
+use crate::hex::sha256_hex;
 
 /// Name of the folder in the data folder that has 1 file per valid link.
 pub const LINKS_DIR: &str = "links";
@@ -13,10 +13,7 @@ pub(crate) struct LinkFile {
 
 impl LinkFile {
     pub(crate) fn new(data_dir: &Path, code: &str) -> Self {
-        let code_hash: String = Sha256::digest(code)
-            .iter()
-            .map(|byte| format!("{byte:02x}"))
-            .collect();
+        let code_hash = sha256_hex(code);
         let path = data_dir.join(LINKS_DIR).join(&code_hash);
 
         Self { code_hash, path }

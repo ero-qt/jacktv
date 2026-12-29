@@ -7,65 +7,26 @@ use std::{
 };
 
 use argon2::{Argon2, PasswordHash, PasswordVerifier};
-use axum::{
-    Router,
-    http::{StatusCode, header},
-};
+use axum::http::{StatusCode, header};
 use serde_json::{Value, json};
 use server::{ACCOUNTS_FILE, LINKS_DIR};
-use tempfile::{TempDir, tempdir};
 
-use super::{Answer, add_link, link_file, post};
-
-const PASSWORD: &str = "long enough password";
-
-struct Server {
-    data_dir: TempDir,
-    app: Router,
-}
+use super::{PASSWORD, Server, add_link, link_file, mode, post};
 
 impl Server {
-    fn with_links(codes: &[&str]) -> Self {
-        let data_dir = tempdir().unwrap();
-        for code in codes {
-            add_link(data_dir.path(), code);
-        }
-        let app = server::app(data_dir.path().to_path_buf());
-
-        Self { data_dir, app }
-    }
-
-    async fn create(&self, code: &str, name: &str, password: &str) -> Answer {
-        let account = json!({ "code": code, "name": name, "password": password });
-
-        post(&self.app, "/api/accounts", account).await
-    }
-
     async fn check(&self, code: &str) -> StatusCode {
         post(&self.app, "/api/links/check", json!({ "code": code }))
             .await
             .status
     }
 
-    fn accounts_file(&self) -> PathBuf {
-        self.data_dir.path().join(ACCOUNTS_FILE)
-    }
-
     fn temporary_file(&self) -> PathBuf {
         self.data_dir.path().join(format!("{ACCOUNTS_FILE}.new"))
-    }
-
-    fn accounts(&self) -> Vec<Value> {
-        serde_json::from_slice(&fs::read(self.accounts_file()).unwrap()).unwrap()
     }
 
     fn has_link(&self, code: &str) -> bool {
         link_file(self.data_dir.path(), code).exists()
     }
-}
-
-fn mode(file: &Path) -> u32 {
-    fs::metadata(file).unwrap().permissions().mode() & 0o777
 }
 
 fn verifies(account: &Value, password: impl AsRef<[u8]>) -> bool {
@@ -91,6 +52,24 @@ mod valid_link {
         assert_eq!(accounts.len(), 1);
         assert_eq!(accounts[0]["name"], "ada");
         assert_eq!(accounts[0]["admin"], true);
+    }
+
+    #[tokio::test]
+    async fn logs_in() {
+        let server = Server::with_links(&["code"]);
+
+        let created = server.create("code", "ada", PASSWORD).await;
+        let account = server.show_account(created.token()).await;
+
+        assert_eq!(account.status, StatusCode::OK);
+        assert_eq!(account.body, r#"{"name":"ada","admin":true}"#);
+        assert_eq!(
+            created.headers[header::SET_COOKIE],
+            format!(
+                "__Host-jacktv={}; HttpOnly; SameSite=Strict; Secure; Path=/; Max-Age=2592000",
+                created.token()
+            )
+        );
     }
 
     #[tokio::test]
@@ -150,6 +129,17 @@ mod second_account {
         assert_eq!(accounts[0]["admin"], true);
         assert_eq!(accounts[1]["name"], "ada");
         assert_eq!(accounts[1]["admin"], false);
+    }
+
+    #[tokio::test]
+    async fn is_logged_in_as_itself() {
+        let server = Server::with_links(&["first", "second"]);
+        server.create("first", "grace", PASSWORD).await;
+
+        let created = server.create("second", "ada", PASSWORD).await;
+        let account = server.show_account(created.token()).await;
+
+        assert_eq!(account.body, r#"{"name":"ada","admin":false}"#);
     }
 }
 

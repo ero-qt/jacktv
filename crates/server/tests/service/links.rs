@@ -34,26 +34,6 @@ mod valid_link {
     }
 }
 
-mod known_code {
-    use super::*;
-
-    #[tokio::test]
-    async fn matches_sha256_name() {
-        let data_dir = tempdir().unwrap();
-        let links_dir = data_dir.path().join(LINKS_DIR);
-        fs::create_dir(&links_dir).unwrap();
-        fs::write(
-            links_dir.join("ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"),
-            "",
-        )
-        .unwrap();
-
-        let answer = check(data_dir.path(), "abc").await;
-
-        assert_eq!(answer.status, StatusCode::NO_CONTENT);
-    }
-}
-
 mod unknown_code {
     use super::*;
 
@@ -154,7 +134,12 @@ mod wrong_method {
 
     #[tokio::test]
     async fn is_not_cached() {
-        for address in ["/api/links/check", "/api/accounts"] {
+        for address in [
+            "/api/links/check",
+            "/api/accounts",
+            "/api/login",
+            "/api/logout",
+        ] {
             let answer = get(Path::new(""), address).await;
 
             assert_eq!(answer.status, StatusCode::METHOD_NOT_ALLOWED);
