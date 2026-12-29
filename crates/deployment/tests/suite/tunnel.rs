@@ -1,12 +1,14 @@
 use std::time::Duration;
 
-use super::support::{
+use deployment::{
     CLIENT_TUNNEL_ADDRESS, ECHO_PORT, Environment, TunnelStatus, WIREGUARD_PORT, wait_until,
 };
 
+use super::IMAGE;
+
 #[test]
 fn requests_and_dns_leave_through_tunnel() {
-    let environment = Environment::start();
+    let environment = Environment::start(&IMAGE);
     let echo_url = environment.vpn_server.echo_url();
 
     assert_eq!(
@@ -25,7 +27,7 @@ fn requests_and_dns_leave_through_tunnel() {
 
 #[test]
 fn apps_have_no_route_when_tunnel_is_down() {
-    let environment = Environment::start();
+    let environment = Environment::start(&IMAGE);
     let echo_url = environment.vpn_server.echo_url();
     assert!(environment.resolve_from_apps("example.com"));
 
@@ -45,7 +47,7 @@ fn apps_have_no_route_when_tunnel_is_down() {
 
 #[test]
 fn apps_have_no_route_when_vpn_server_is_gone() {
-    let environment = Environment::start();
+    let environment = Environment::start(&IMAGE);
     let echo_url = environment.vpn_server.echo_url();
 
     environment.vpn_server.stop_wireguard();
@@ -59,7 +61,7 @@ fn apps_have_no_route_when_vpn_server_is_gone() {
 
 #[test]
 fn open_connections_stay_inside_tunnel_during_reconnect() {
-    let environment = Environment::start();
+    let environment = Environment::start(&IMAGE);
     let server_address = &environment.vpn_server.address;
 
     // imitates the moment of a reconnect when the tunnel address exists but Gluetun's routing rule
@@ -78,7 +80,7 @@ fn open_connections_stay_inside_tunnel_during_reconnect() {
 
 #[test]
 fn counter_sees_container_next_to_vpn() {
-    let environment = Environment::boot();
+    let environment = Environment::boot(&IMAGE);
     environment.run_ok("systemctl start jacktv-network");
 
     let answer = environment.request_from_outsider(&environment.vpn_server.echo_url());
@@ -90,7 +92,7 @@ fn counter_sees_container_next_to_vpn() {
 #[test]
 fn apps_wait_until_tunnel_is_up() {
     let apps = ["jacktv-postgres", "jacktv-jackett", "jacktv-jackui"];
-    let environment = Environment::boot();
+    let environment = Environment::boot(&IMAGE);
     environment.vpn_server.stop_wireguard();
 
     environment.run_ok("systemctl start --no-block jacktv-jackett jacktv-jackui");

@@ -5,14 +5,14 @@ use std::{
 };
 
 use axum::http::{StatusCode, header};
-use jacktv::LINKS_DIR;
 use serde_json::json;
+use server::LINKS_DIR;
 use tempfile::tempdir;
 
 use super::{Answer, add_link, get, link_file, post};
 
 async fn check(data_dir: &Path, code: &str) -> Answer {
-    let app = jacktv::app(data_dir.to_path_buf());
+    let app = server::app(data_dir.to_path_buf());
 
     post(&app, "/api/links/check", json!({ "code": code })).await
 }
@@ -128,7 +128,7 @@ mod malformed_body {
     #[tokio::test]
     async fn returns_empty_body() {
         let data_dir = tempdir().unwrap();
-        let app = jacktv::app(data_dir.path().to_path_buf());
+        let app = server::app(data_dir.path().to_path_buf());
         let too_long = "a".repeat(3_000_000);
 
         for (body, status) in [
@@ -168,7 +168,7 @@ mod unknown_api_address {
 
     #[tokio::test]
     async fn returns_404() {
-        let app = jacktv::app(PathBuf::new());
+        let app = server::app(PathBuf::new());
 
         for address in ["/api", "/api/", "/api/unknown", "/api/links/unknown"] {
             for answer in [
@@ -194,7 +194,7 @@ mod any_answer {
         let data_dir = tempdir().unwrap();
         add_link(data_dir.path(), "first");
         add_link(data_dir.path(), "second");
-        let app = jacktv::app(data_dir.path().to_path_buf());
+        let app = server::app(data_dir.path().to_path_buf());
         let account = |code, password| json!({ "code": code, "name": "ada", "password": password });
 
         for (address, body, status) in [

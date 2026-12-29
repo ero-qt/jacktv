@@ -5,8 +5,8 @@ use axum::{
 use rust_embed::Embed;
 
 #[derive(Embed)]
-#[folder = "web/dist/"]
-// lets debug builds compile without the page because the container tests don't use it
+#[folder = "../../web/dist/"]
+// lets debug builds compile without the page because Clippy and editors don't need it
 #[cfg_attr(debug_assertions, allow_missing = true)]
 struct PageFiles;
 

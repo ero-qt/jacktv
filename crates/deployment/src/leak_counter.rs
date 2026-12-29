@@ -10,7 +10,7 @@ impl Environment {
     }
 
     /// Returns how many packets left the containers next to the tunnel since the boot.
-    pub(crate) fn leaked_packets(&self) -> u64 {
+    pub fn leaked_packets(&self) -> u64 {
         let counter = self.run_ok("nft list counter inet leak leaked");
 
         counter

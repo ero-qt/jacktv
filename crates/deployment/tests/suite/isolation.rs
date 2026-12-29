@@ -1,12 +1,13 @@
+use deployment::{Environment, JACKUI_URL, TunnelStatus, read_unit_values};
 use serde_json::{Value, json};
 
-use super::support::{Environment, JACKUI_URL, TunnelStatus, read_unit_values};
+use super::IMAGE;
 
 const HOST_SERVICE_PORT: u16 = 18080;
 
 #[test]
 fn apps_cannot_reach_host_services() {
-    let environment = Environment::start();
+    let environment = Environment::start(&IMAGE);
     environment.run_ok(&format!(
         "systemd-run --property Type=notify podman system service --time 0 tcp://[::]:{HOST_SERVICE_PORT}"
     ));
@@ -35,7 +36,7 @@ fn apps_cannot_reach_host_services() {
 
 #[test]
 fn ports_listen_on_loopback_only() {
-    let environment = Environment::start();
+    let environment = Environment::start(&IMAGE);
     let address = environment.address();
 
     let published_ports = read_unit_values("jacktv.pod", "PublishPort=");
@@ -57,7 +58,7 @@ fn ports_listen_on_loopback_only() {
 
 #[test]
 fn control_api_needs_key() {
-    let environment = Environment::start();
+    let environment = Environment::start(&IMAGE);
 
     assert_eq!(environment.read_vpn_status(None), 401);
     assert_eq!(environment.read_vpn_status(Some("wrong key")), 401);
@@ -75,7 +76,7 @@ fn control_api_needs_key() {
 
 #[test]
 fn jackui_finds_jackett() {
-    let environment = Environment::start();
+    let environment = Environment::start(&IMAGE);
     let credentials = json!({ "username": "admin", "password": environment.admin_password });
 
     let session = environment.run_ok(&format!(

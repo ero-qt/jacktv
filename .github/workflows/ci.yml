@@ -79,7 +79,7 @@ jobs:
         working-directory: web
         run: npm run build
       - name: test the service
-        run: cargo test --locked --release --test service
+        run: cargo test --locked --release --package server --test service
 
   test:
     name: test ${{ matrix.system.name }} on ${{ matrix.machine.arch }}
@@ -117,4 +117,4 @@ jobs:
           sudo chmod 755 /run/podman
           sudo chmod 666 /run/podman/podman.sock
       - name: run the tests
-        run: cargo test --locked --test ${{ matrix.system.test }}
+        run: cargo test --locked --package deployment --test ${{ matrix.system.test }}

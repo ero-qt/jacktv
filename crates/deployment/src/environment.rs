@@ -1,6 +1,6 @@
 use std::{
     fs,
-    sync::{LazyLock, Mutex, PoisonError},
+    sync::{Mutex, PoisonError},
     thread,
     time::Duration,
 };
@@ -12,8 +12,8 @@ use testcontainers::{
 };
 
 use super::{
-    NETWORK, Output, build_image, random_secret, read_address, read_unit_values, repo_path, run,
-    run_ok, vpn_server::VpnServer, wait_until,
+    NETWORK, Output, random_secret, read_address, read_unit_values, repo_path, run, run_ok,
+    vpn_server::VpnServer, wait_until,
 };
 
 // only lets 1 environment pull at a time because all environments share the volume with the images
@@ -23,20 +23,18 @@ static PULL_LOCK: Mutex<()> = Mutex::new(());
 // `volume already exists` when 2 containers create the volume with the images at once
 static CREATE_LOCK: Mutex<()> = Mutex::new(());
 
-static IMAGE: LazyLock<GenericImage> = LazyLock::new(|| build_image(crate::CONTAINERFILE));
-
 /// A server that runs systemd and has jacktv's units installed.
-pub(crate) struct Environment {
+pub struct Environment {
     container: Container<GenericImage>,
-    pub(crate) vpn_server: VpnServer,
-    pub(crate) control_key: String,
-    pub(crate) admin_password: String,
+    pub vpn_server: VpnServer,
+    pub control_key: String,
+    pub admin_password: String,
 }
 
 impl Environment {
     /// Boots the server and starts all apps.
-    pub(crate) fn start() -> Self {
-        let environment = Self::boot();
+    pub fn start(image: &GenericImage) -> Self {
+        let environment = Self::boot(image);
         environment.run_ok("systemctl start jacktv-jackett");
         environment.save_jackett_api_key();
         environment.start_apps();
@@ -45,7 +43,7 @@ impl Environment {
     }
 
     /// Boots the server without starting a unit.
-    pub(crate) fn boot() -> Self {
+    pub fn boot(image: &GenericImage) -> Self {
         let vpn_server = VpnServer::start();
         let control_key = random_secret();
         let admin_password = random_secret();
@@ -63,7 +61,7 @@ impl Environment {
         );
 
         let create_lock = CREATE_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
-        let container = IMAGE
+        let container = image
             .clone()
             .with_network(NETWORK)
             .with_privileged(true)
@@ -97,25 +95,25 @@ impl Environment {
         environment
     }
 
-    pub(crate) fn address(&self) -> String {
+    pub fn address(&self) -> String {
         read_address(&self.container)
     }
 
-    pub(crate) fn run(&self, command: &str) -> Output {
+    pub fn run(&self, command: &str) -> Output {
         run(&self.container, command)
     }
 
-    pub(crate) fn run_ok(&self, command: &str) -> String {
+    pub fn run_ok(&self, command: &str) -> String {
         run_ok(&self.container, command)
     }
 
-    pub(crate) fn unit_state(&self, unit: &str) -> String {
+    pub fn unit_state(&self, unit: &str) -> String {
         self.run_ok(&format!(
             "systemctl show --property ActiveState --value {unit}"
         ))
     }
 
-    pub(crate) fn containers(&self) -> Vec<String> {
+    pub fn containers(&self) -> Vec<String> {
         self.run_ok("podman ps --all --format '{{.Names}}'")
             .lines()
             .map(str::to_owned)

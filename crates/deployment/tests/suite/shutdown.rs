@@ -1,8 +1,9 @@
 use std::{thread, time::Duration};
 
+use deployment::{Environment, UNITS, wait_until};
 use serde_json::Value;
 
-use super::support::{Environment, UNITS, wait_until};
+use super::IMAGE;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Step {
@@ -21,7 +22,7 @@ const CLEAN_SHUTDOWN: [Step; 4] = [
 
 #[test]
 fn everything_stops_when_vpn_container_is_killed() {
-    let environment = Environment::start();
+    let environment = Environment::start(&IMAGE);
     let kill_time = read_clock(&environment);
 
     environment.run_ok("podman kill jacktv-vpn");
@@ -37,7 +38,7 @@ fn everything_stops_when_vpn_container_is_killed() {
 
 #[test]
 fn everything_stops_when_podman_restarts_vpn_container() {
-    let environment = Environment::start();
+    let environment = Environment::start(&IMAGE);
     let restart_time = read_clock(&environment);
 
     // ignores the exit code because systemd can remove the container during the restart
@@ -49,7 +50,7 @@ fn everything_stops_when_podman_restarts_vpn_container() {
 
 #[test]
 fn everything_stops_when_vpn_unit_stops() {
-    let environment = Environment::start();
+    let environment = Environment::start(&IMAGE);
 
     environment.run_ok("systemctl stop jacktv-vpn");
     expect_everything_stays_off(&environment);
@@ -59,7 +60,7 @@ fn everything_stops_when_vpn_unit_stops() {
 
 #[test]
 fn everything_stops_when_infra_container_is_killed() {
-    let environment = Environment::start();
+    let environment = Environment::start(&IMAGE);
 
     environment.run_ok("podman kill jacktv-infra");
     expect_everything_stays_off(&environment);
@@ -69,7 +70,7 @@ fn everything_stops_when_infra_container_is_killed() {
 
 #[test]
 fn everything_stops_when_tunnel_never_comes_up() {
-    let environment = Environment::boot();
+    let environment = Environment::boot(&IMAGE);
     environment.vpn_server.stop_wireguard();
     environment.run_ok(
         "mkdir -p /run/systemd/system/jacktv-vpn.service.d
@@ -87,7 +88,7 @@ fn everything_stops_when_tunnel_never_comes_up() {
 
 #[test]
 fn stopping_app_has_no_way_out_without_vpn_container() {
-    let environment = Environment::start();
+    let environment = Environment::start(&IMAGE);
     let echo_url = environment.vpn_server.echo_url();
     let jackui = environment.main_process("jacktv-jackui");
     freeze(&environment, "jacktv-jackui");
@@ -109,7 +110,7 @@ fn stopping_app_has_no_way_out_without_vpn_container() {
 
 #[test]
 fn postgres_gets_30_seconds_to_stop() {
-    let environment = Environment::start();
+    let environment = Environment::start(&IMAGE);
     freeze(&environment, "jacktv-postgres");
     let kill_time = read_clock(&environment);
 
@@ -124,7 +125,7 @@ fn postgres_gets_30_seconds_to_stop() {
 
 #[test]
 fn jackui_gets_75_seconds_to_stop() {
-    let environment = Environment::start();
+    let environment = Environment::start(&IMAGE);
     freeze(&environment, "jacktv-jackui");
     let kill_time = read_clock(&environment);
 

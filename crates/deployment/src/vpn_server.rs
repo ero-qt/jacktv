@@ -4,10 +4,10 @@ use testcontainers::{Container, GenericImage, ImageExt, runners::SyncRunner};
 
 use super::{NETWORK, build_image, read_address, read_unit_values, run_ok};
 
-pub(crate) const ECHO_PORT: u16 = 18080;
-pub(crate) const WIREGUARD_PORT: u16 = 51820;
+pub const ECHO_PORT: u16 = 18080;
+pub const WIREGUARD_PORT: u16 = 51820;
 
-pub(crate) const CLIENT_TUNNEL_ADDRESS: &str = "10.64.0.2";
+pub const CLIENT_TUNNEL_ADDRESS: &str = "10.64.0.2";
 const SERVER_TUNNEL_ADDRESS: &str = "10.64.0.1";
 
 static IMAGE: LazyLock<GenericImage> = LazyLock::new(|| build_image("vpn-server.Containerfile"));
@@ -15,9 +15,9 @@ static IMAGE: LazyLock<GenericImage> = LazyLock::new(|| build_image("vpn-server.
 /// A WireGuard server and an HTTP server that returns the address of each client.
 ///
 /// The HTTP server is reachable from the bridge too, so a request shows which way it took.
-pub(crate) struct VpnServer {
+pub struct VpnServer {
     container: Container<GenericImage>,
-    pub(crate) address: String,
+    pub address: String,
 }
 
 impl VpnServer {
@@ -55,11 +55,11 @@ impl VpnServer {
         server
     }
 
-    pub(crate) fn echo_url(&self) -> String {
+    pub fn echo_url(&self) -> String {
         format!("http://{}:{ECHO_PORT}/", self.address)
     }
 
-    pub(crate) fn start_wireguard(&self) {
+    pub fn start_wireguard(&self) {
         self.run_ok(&format!(
             "ip link add wg0 type wireguard
              wg set wg0 listen-port {WIREGUARD_PORT} private-key /root/server.key \
@@ -69,7 +69,7 @@ impl VpnServer {
         ));
     }
 
-    pub(crate) fn stop_wireguard(&self) {
+    pub fn stop_wireguard(&self) {
         self.run_ok("ip link delete wg0");
     }
 

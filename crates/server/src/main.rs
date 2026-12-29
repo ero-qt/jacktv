@@ -9,5 +9,5 @@ const PORT: u16 = 8080;
 async fn main() -> io::Result<()> {
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, PORT)).await?;
 
-    axum::serve(listener, jacktv::app(PathBuf::from(DATA_DIR))).await
+    axum::serve(listener, server::app(PathBuf::from(DATA_DIR))).await
 }

@@ -9,7 +9,7 @@ setup:
 # build the page and the program
 build:
     npm --prefix web run build
-    cargo build --release
+    cargo build --release --package server
 
 # check the formatting, lints and types
 check:
@@ -19,10 +19,10 @@ check:
 
 # test the setup page, or the units on 1 system like debian_13
 test system='':
-    @{{ if system == '' { just_executable() + ' test-setup-page' } else { 'cargo test --locked --test ' + system } }}
+    @{{ if system == '' { just_executable() + ' test-setup-page' } else { 'cargo test --locked --package deployment --test ' + system } }}
 
 [private]
 test-setup-page:
     npm --prefix web test
     npm --prefix web run build
-    cargo test --locked --release --test service
+    cargo test --locked --release --package server --test service

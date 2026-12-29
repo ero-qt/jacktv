@@ -4,17 +4,17 @@ use serde_json::Value;
 
 use super::{CLIENT_TUNNEL_ADDRESS, Environment, Output, read_unit_values, wait_until};
 
-pub(crate) const JACKUI_URL: &str = "http://127.0.0.1:8989";
+pub const JACKUI_URL: &str = "http://127.0.0.1:8989";
 
 #[derive(Clone, Copy)]
-pub(crate) enum TunnelStatus {
+pub enum TunnelStatus {
     Running,
     Stopped,
 }
 
 impl Environment {
     /// Starts the apps and waits until JackUI answers.
-    pub(crate) fn start_apps(&self) {
+    pub fn start_apps(&self) {
         self.run_ok("systemctl start jacktv-jackett jacktv-jackui");
 
         wait_until("the tunnel works", Duration::from_secs(60), || {
@@ -51,33 +51,33 @@ impl Environment {
         config["APIKey"].as_str().map(str::to_owned)
     }
 
-    pub(crate) fn tunnel_works(&self) -> bool {
+    pub fn tunnel_works(&self) -> bool {
         self.request_from_apps(&self.vpn_server.echo_url())
             .is_some_and(|address| address == CLIENT_TUNNEL_ADDRESS)
     }
 
     /// Sends a request from the network that all apps share and returns the body.
-    pub(crate) fn request_from_apps(&self, url: &str) -> Option<String> {
+    pub fn request_from_apps(&self, url: &str) -> Option<String> {
         let output = self.run_in_app_network(&format!("curl -gfsS --max-time 5 '{url}'"));
 
         (output.status == 0).then_some(output.stdout)
     }
 
-    pub(crate) fn run_in_app_network(&self, command: &str) -> Output {
+    pub fn run_in_app_network(&self, command: &str) -> Output {
         self.run_in_network_of(&self.main_process("jacktv-jackett"), command)
     }
 
-    pub(crate) fn run_in_network_of(&self, process: &str, command: &str) -> Output {
+    pub fn run_in_network_of(&self, process: &str, command: &str) -> Output {
         self.run(&format!("nsenter --net --target {process} {command}"))
     }
 
-    pub(crate) fn main_process(&self, container: &str) -> String {
+    pub fn main_process(&self, container: &str) -> String {
         self.run_ok(&format!(
             "podman inspect --format '{{{{.State.Pid}}}}' {container}"
         ))
     }
 
-    pub(crate) fn resolve_from_apps(&self, name: &str) -> bool {
+    pub fn resolve_from_apps(&self, name: &str) -> bool {
         self.run(&format!(
             "timeout 20 podman exec jacktv-postgres getent hosts {name}"
         ))
@@ -88,7 +88,7 @@ impl Environment {
     /// Sends a request from a container on the same network that isn't behind the VPN.
     ///
     /// Repeats the request because the container can't use its IPv6 address in the first 2 seconds.
-    pub(crate) fn request_from_outsider(&self, url: &str) -> Option<String> {
+    pub fn request_from_outsider(&self, url: &str) -> Option<String> {
         let image = &read_unit_values("jacktv-postgres.container", "Image=")[0];
         let output = self.run(&format!(
             "podman run --rm --network jacktv --entrypoint timeout {image} \
@@ -98,12 +98,12 @@ impl Environment {
         (output.status == 0).then_some(output.stdout)
     }
 
-    pub(crate) fn set_tunnel(&self, status: TunnelStatus) {
+    pub fn set_tunnel(&self, status: TunnelStatus) {
         assert_eq!(self.change_vpn_status(Some(&self.control_key), status), 200);
     }
 
     /// Starts or stops the tunnel through Gluetun's control server and returns the status code.
-    pub(crate) fn change_vpn_status(&self, key: Option<&str>, status: TunnelStatus) -> u16 {
+    pub fn change_vpn_status(&self, key: Option<&str>, status: TunnelStatus) -> u16 {
         let status = match status {
             TunnelStatus::Running => "running",
             TunnelStatus::Stopped => "stopped",
@@ -112,7 +112,7 @@ impl Environment {
         self.request_vpn_status(key, &format!(r#"-X PUT -d '{{"status":"{status}"}}'"#))
     }
 
-    pub(crate) fn read_vpn_status(&self, key: Option<&str>) -> u16 {
+    pub fn read_vpn_status(&self, key: Option<&str>) -> u16 {
         self.request_vpn_status(key, "")
     }
 

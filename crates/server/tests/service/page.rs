@@ -219,7 +219,7 @@ mod any_answer {
         ] {
             let request = Request::builder().method(method).uri(address);
             let request = request.body(Body::empty()).unwrap();
-            let answer = send(jacktv::app(PathBuf::new()), request).await;
+            let answer = send(server::app(PathBuf::new()), request).await;
 
             assert_eq!(answer.status, status, "{method} {address}");
             answers.push((format!("{method} {address}"), answer));

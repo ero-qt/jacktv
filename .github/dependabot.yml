@@ -26,7 +26,7 @@ updates:
         patterns: ['*']
 
   - package-ecosystem: docker
-    directory: /tests/environments
+    directory: /crates/deployment/tests/environments
     schedule:
       interval: weekly
     groups:

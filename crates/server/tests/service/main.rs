@@ -12,7 +12,7 @@ use axum::{
     body::{Body, to_bytes},
     http::{HeaderMap, Request, StatusCode, header},
 };
-use jacktv::LINKS_DIR;
+use server::LINKS_DIR;
 use sha2::{Digest, Sha256};
 use tower::ServiceExt;
 
@@ -25,7 +25,7 @@ struct Answer {
 async fn get(data_dir: &Path, address: &str) -> Answer {
     let request = Request::get(address).body(Body::empty()).unwrap();
 
-    send(jacktv::app(data_dir.to_path_buf()), request).await
+    send(server::app(data_dir.to_path_buf()), request).await
 }
 
 async fn post(app: &Router, address: &str, body: impl ToString) -> Answer {

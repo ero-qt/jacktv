@@ -14,13 +14,13 @@ use std::{
 use serde_json::Value;
 use testcontainers::{Container, GenericImage, core::ExecCommand};
 
-pub(crate) use apps::{JACKUI_URL, TunnelStatus};
-pub(crate) use environment::Environment;
-pub(crate) use vpn_server::{CLIENT_TUNNEL_ADDRESS, ECHO_PORT, WIREGUARD_PORT};
+pub use apps::{JACKUI_URL, TunnelStatus};
+pub use environment::Environment;
+pub use vpn_server::{CLIENT_TUNNEL_ADDRESS, ECHO_PORT, WIREGUARD_PORT};
 
 const NETWORK: &str = "jacktv-test";
 
-pub(crate) const UNITS: [&str; 6] = [
+pub const UNITS: [&str; 6] = [
     "jacktv-network",
     "jacktv-pod",
     "jacktv-vpn",
@@ -29,14 +29,14 @@ pub(crate) const UNITS: [&str; 6] = [
     "jacktv-jackui",
 ];
 
-pub(crate) struct Output {
-    pub(crate) status: i64,
-    pub(crate) stdout: String,
-    pub(crate) stderr: String,
+pub struct Output {
+    pub status: i64,
+    pub stdout: String,
+    pub stderr: String,
 }
 
 /// Checks a condition every second and panics when it isn't true within the limit.
-pub(crate) fn wait_until(what: &str, limit: Duration, mut condition: impl FnMut() -> bool) {
+pub fn wait_until(what: &str, limit: Duration, mut condition: impl FnMut() -> bool) {
     let start = Instant::now();
 
     while !condition() {
@@ -46,11 +46,13 @@ pub(crate) fn wait_until(what: &str, limit: Duration, mut condition: impl FnMut(
 }
 
 fn repo_path(path: &str) -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join(path)
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../..")
+        .join(path)
 }
 
 /// Returns the values of all lines in a file of `deploy/` that start with `key`.
-pub(crate) fn read_unit_values(unit: &str, key: &str) -> Vec<String> {
+pub fn read_unit_values(unit: &str, key: &str) -> Vec<String> {
     fs::read_to_string(repo_path("deploy").join(unit))
         .unwrap()
         .lines()
@@ -68,7 +70,7 @@ fn random_secret() -> String {
 
 // runs Podman's CLI because testcontainers only builds with BuildKit, which Podman's Docker API
 // doesn't have
-fn build_image(containerfile: &str) -> GenericImage {
+pub fn build_image(containerfile: &str) -> GenericImage {
     let name = "localhost/jacktv-test";
     let tag = containerfile.trim_end_matches(".Containerfile");
     let socket =
@@ -83,7 +85,7 @@ fn build_image(containerfile: &str) -> GenericImage {
             containerfile,
             ".",
         ])
-        .current_dir(repo_path("tests/environments"))
+        .current_dir(repo_path("crates/deployment/tests/environments"))
         .output()
         .expect("the podman command should start");
     assert!(

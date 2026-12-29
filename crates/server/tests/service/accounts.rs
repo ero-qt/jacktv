@@ -11,8 +11,8 @@ use axum::{
     Router,
     http::{StatusCode, header},
 };
-use jacktv::{ACCOUNTS_FILE, LINKS_DIR};
 use serde_json::{Value, json};
+use server::{ACCOUNTS_FILE, LINKS_DIR};
 use tempfile::{TempDir, tempdir};
 
 use super::{Answer, add_link, link_file, post};
@@ -30,7 +30,7 @@ impl Server {
         for code in codes {
             add_link(data_dir.path(), code);
         }
-        let app = jacktv::app(data_dir.path().to_path_buf());
+        let app = server::app(data_dir.path().to_path_buf());
 
         Self { data_dir, app }
     }

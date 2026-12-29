@@ -1,8 +1,10 @@
-use super::support::{Environment, UNITS};
+use deployment::{Environment, UNITS};
+
+use super::IMAGE;
 
 #[test]
 fn quadlet_and_systemd_accept_units() {
-    let environment = Environment::boot();
+    let environment = Environment::boot(&IMAGE);
 
     environment.run_ok("/usr/lib/systemd/system-generators/podman-system-generator --dryrun");
 
@@ -15,7 +17,7 @@ fn quadlet_and_systemd_accept_units() {
 
 #[test]
 fn nothing_starts_after_daemon_reload() {
-    let environment = Environment::boot();
+    let environment = Environment::boot(&IMAGE);
 
     environment.run_ok("systemctl daemon-reload");
 
