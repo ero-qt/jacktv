@@ -82,7 +82,7 @@ The units don't start at boot.
 
 ## Setup page
 
-The owner of the server opens the setup page once after installing jacktv to see what the setup is waiting for. You need [Rust](https://rust-lang.org), [Node.js](https://nodejs.org) 26 and [just](https://just.systems) to build it.
+You create an account on the setup page with a one-time link. The first account is an admin. You need [Rust](https://rust-lang.org), [Node.js](https://nodejs.org) 26 and [just](https://just.systems) to build `jacktv`.
 
 ```sh
 just setup  # installs the web packages
@@ -90,17 +90,29 @@ just build
 target/release/jacktv
 ```
 
-| Address | Answer |
-|---|---|
-| `http://127.0.0.1:8080/` | setup page |
-| `http://127.0.0.1:8080/api/state` | stage as JSON, like `{"stage":"awaiting_owner"}` |
+The user that runs `jacktv` needs write access to `/var/lib/jacktv`. Create a link as that user:
 
-| Stage | Meaning |
-|---|---|
-| `awaiting_code` | `/var/lib/jacktv/setup-code.sha256` doesn't exist |
-| `awaiting_owner` | `/var/lib/jacktv/setup-code.sha256` exists |
+```sh
+code=$(od -An -v -N32 -tx1 /dev/urandom | tr -d ' \n')
+install -d -m 700 /var/lib/jacktv/links
+touch "/var/lib/jacktv/links/$(printf %s "$code" | sha256sum | cut -d ' ' -f 1)"
+echo "http://127.0.0.1:8080/#$code"
+```
 
-The user that runs `jacktv` needs access to `/var/lib/jacktv`. Without it, `/api/state` returns status 500.
+Anyone who has the link can create the account, so keep it secret until you've used it.
+
+| File in `/var/lib/jacktv` | Content |
+|---|---|
+| `links/<SHA-256 of the code>` | empty, makes the link valid until it's used |
+| `accounts.json` | names, admin rights, Argon2id password hashes and the hash of each account's link |
+
+| Address | JSON body | Status |
+|---|---|---|
+| `GET /` | | 200 with the setup page |
+| `POST /api/links/check` | `code` | 204 for a valid link or 404 for an invalid link |
+| `POST /api/accounts` | `code`, `name`, `password` | 201, 404 for an invalid link, 409 for a taken name or 422 for a missing name or a password under 12 characters, with `name`, `password` or both in `wrong` |
+
+Both `POST` addresses return status 500 when `jacktv` can't read or write its files.
 
 ## Checks
 

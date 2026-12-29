@@ -1,8 +1,14 @@
-use std::{collections::HashSet, path::Path};
+use std::{
+    collections::HashSet,
+    path::{Path, PathBuf},
+};
 
-use axum::http::{StatusCode, header};
+use axum::{
+    body::Body,
+    http::{Request, StatusCode, header},
+};
 
-use super::{Answer, get, get_ok};
+use super::{Answer, get, get_ok, send};
 
 const NO_DATA_DIR: &str = "";
 
@@ -106,6 +112,17 @@ mod unknown_address {
     }
 }
 
+mod old_state_address {
+    use super::*;
+
+    #[tokio::test]
+    async fn returns_404() {
+        let answer = get(Path::new(NO_DATA_DIR), "/api/state").await;
+
+        assert_eq!(answer.status, StatusCode::NOT_FOUND);
+    }
+}
+
 mod address_outside_page {
     use super::*;
 
@@ -190,16 +207,22 @@ mod any_answer {
             .unwrap();
 
         let mut answers = Vec::new();
-        for (address, status) in [
-            ("/", StatusCode::OK),
-            (script, StatusCode::OK),
-            ("/unknown", StatusCode::NOT_FOUND),
-            ("/api/state", StatusCode::OK),
+        for (method, address, status) in [
+            ("GET", "/", StatusCode::OK),
+            ("HEAD", "/", StatusCode::OK),
+            ("GET", script, StatusCode::OK),
+            ("GET", "/unknown", StatusCode::NOT_FOUND),
+            ("POST", "/", StatusCode::METHOD_NOT_ALLOWED),
+            ("POST", "/api/accounts", StatusCode::UNSUPPORTED_MEDIA_TYPE),
+            ("GET", "/api/unknown", StatusCode::NOT_FOUND),
+            ("GET", "/api/accounts", StatusCode::METHOD_NOT_ALLOWED),
         ] {
-            let answer = get(Path::new(NO_DATA_DIR), address).await;
+            let request = Request::builder().method(method).uri(address);
+            let request = request.body(Body::empty()).unwrap();
+            let answer = send(jacktv::app(PathBuf::new()), request).await;
 
-            assert_eq!(answer.status, status, "{address}");
-            answers.push((address.to_owned(), answer));
+            assert_eq!(answer.status, status, "{method} {address}");
+            answers.push((format!("{method} {address}"), answer));
         }
         answers
     }

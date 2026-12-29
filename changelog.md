@@ -9,4 +9,4 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/2.0.0/),
 ### Added
 
 - Added Podman Quadlet units that run JackUI, Jackett and Postgres behind a WireGuard VPN.
-- Added the `jacktv` program that serves the setup page and its state on `127.0.0.1:8080`.
+- Added the `jacktv` program that serves the setup page on `127.0.0.1:8080`, where a one-time link creates an account.

@@ -3,9 +3,47 @@
 
 @theme {
   --font-sans: system-ui, sans-serif;
+  --font-weight-title: 700;
 
-  --color-page: light-dark(#fff, #000);
-  --color-ink: light-dark(#000, #fff);
+  --text-title: 32px;
+  --text-title--line-height: 1.15;
+  --text-title--letter-spacing: -0.02em;
+  --text-body: 17px;
+  --text-body--line-height: 1.5;
+  --text-label: 16px;
+  --text-label--line-height: 1.5;
+  --text-note: 15px;
+  --text-note--line-height: 1.5;
+
+  --color-page: light-dark(#fff, #0e0e10);
+  --color-ink: light-dark(#111113, #f4f4f5);
+  --color-soft: light-dark(#5d5d66, #a5a5af);
+  --color-field: light-dark(#f3f3f5, #1c1c20);
+  --color-line: light-dark(#d5d5da, #37373d);
+  --color-main: var(--color-ink);
+  --color-on-main: var(--color-page);
+  --color-bad: light-dark(#b3141f, #ff8d8d);
+
+  /* the 75 % bars of the SMPTE test pattern */
+  --color-bar-1: #c0c0c0;
+  --color-bar-2: #c0c000;
+  --color-bar-3: #00c0c0;
+  --color-bar-4: #00c000;
+  --color-bar-5: #c000c0;
+  --color-bar-6: #c00000;
+  --color-bar-7: #0000c0;
+
+  --radius-field: 10px;
+  --spacing-strip: 8px;
+  --container-view: 400px;
+
+  --transition-duration-bar: 450ms;
+  --transition-delay-step: 180ms;
+}
+
+/* inline because each bar sets its own --order */
+@theme inline {
+  --transition-delay-bar: calc(var(--order) * var(--transition-delay-step));
 }
 
 :root {
@@ -13,5 +51,9 @@
 }
 
 body {
-  @apply bg-page font-sans text-ink;
+  @apply flex min-h-dvh flex-col bg-page font-sans text-ink;
+}
+
+:focus-visible {
+  @apply outline-3 outline-offset-3 outline-current;
 }
