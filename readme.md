@@ -82,12 +82,11 @@ The units don't start at boot.
 
 ## Setup page
 
-The owner of the server opens the setup page once after installing jacktv to see what the setup is waiting for. You need [Rust](https://rust-lang.org) and [Node.js](https://nodejs.org) 26 to build it.
+The owner of the server opens the setup page once after installing jacktv to see what the setup is waiting for. You need [Rust](https://rust-lang.org), [Node.js](https://nodejs.org) 26 and [just](https://just.systems) to build it.
 
 ```sh
-npm --prefix web ci
-npm --prefix web run build
-cargo build --release  # puts the page into the program
+just setup  # installs the web packages
+just build
 target/release/jacktv
 ```
 
@@ -106,12 +105,9 @@ The user that runs `jacktv` needs access to `/var/lib/jacktv`. Without it, `/api
 ## Checks
 
 ```sh
-cargo fmt --check
-cargo clippy --all-targets --locked -- --deny warnings
-npm --prefix web run check
-npm --prefix web test
-cargo test --locked --release --test service  # needs the built page
-cargo test --locked --no-fail-fast  # also runs the units on both systems in containers
+just check           # checks the formatting, lints and types
+just test            # tests the setup page
+just test debian_13  # tests the units in containers, also works with ubuntu_26_04
 ```
 
 The container tests need the `podman` command, the `wireguard` kernel module and Podman's socket in `DOCKER_HOST`, like `unix:///run/user/1000/podman/podman.sock`. They run one at a time. Set `RUST_TEST_THREADS=4` to run 4 at once, each one needs about 1.2 GB of memory.
