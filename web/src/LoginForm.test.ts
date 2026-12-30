@@ -16,8 +16,8 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-function answerWith(status: number) {
-  fetch.mockResolvedValueOnce(new Response(null, { status }));
+function answerWith(status: number, headers?: HeadersInit) {
+  fetch.mockResolvedValueOnce(new Response(null, { status, headers }));
 }
 
 function showForm() {
@@ -208,6 +208,101 @@ describe('button pressed', () => {
     await fireEvent.click(button);
 
     expect(fetch).toHaveBeenCalledOnce();
+  });
+
+  test.each([
+    ['1', 'Try again in 1 min'],
+    ['60', 'Try again in 1 min'],
+    ['61', 'Try again in 2 min'],
+    ['900', 'Try again in 15 min'],
+    [undefined, 'Try again later'],
+    ['', 'Try again later'],
+    ['0', 'Try again later'],
+    ['-5', 'Try again later'],
+    ['Infinity', 'Try again later'],
+    ['1e999', 'Try again later'],
+    ['Wed, 30 Dec 2026 12:00:00 GMT', 'Try again later'],
+  ])('blocked, Retry-After %s: shows %s', async (retryAfter, text) => {
+    const { name, password, button } = await showFilledForm();
+    answerWith(
+      429,
+      retryAfter === undefined ? {} : { 'Retry-After': retryAfter },
+    );
+    await fireEvent.click(button);
+
+    await waitFor(() => expect(document.activeElement).toBe(password));
+    const error = screen.getByText(text);
+    expect(password.getAttribute('aria-describedby')).toBe(error.id);
+    expect(password.labels![0].parentElement).toBe(error.parentElement);
+    expect(document.querySelectorAll('[aria-invalid]').length).toBe(0);
+    expect(document.querySelectorAll('p').length).toBe(1);
+    expect(name.value).toBe('Ada ');
+    expect(password.value).toBe(' secret ');
+    expect(button.disabled).toBe(false);
+    expect(onloggedin).not.toHaveBeenCalled();
+    expect(onfailed).not.toHaveBeenCalled();
+  });
+
+  test('wrong, then blocked: removes red from both boxes', async () => {
+    const { password, button } = await showFilledForm();
+    answerWith(401);
+    await fireEvent.click(button);
+    await screen.findByText('Wrong name or password');
+
+    await fireEvent.input(password, { target: { value: 'secret' } });
+    answerWith(429, { 'Retry-After': '700' });
+    await fireEvent.click(button);
+
+    await screen.findByText('Try again in 12 min');
+    expect(document.querySelectorAll('[aria-invalid]').length).toBe(0);
+    expect(document.querySelectorAll('p').length).toBe(1);
+  });
+
+  test.each(['Name', 'Password'])(
+    'blocked, then %s typed: removes error',
+    async (label) => {
+      const { button } = await showFilledForm();
+      answerWith(429, { 'Retry-After': '700' });
+      await fireEvent.click(button);
+      await screen.findByText('Try again in 12 min');
+
+      await fireEvent.input(screen.getByLabelText(label), {
+        target: { value: 'a' },
+      });
+
+      expect(document.querySelectorAll('[aria-describedby], p').length).toBe(0);
+    },
+  );
+
+  test('blocked, then empty: only turns Password red', async () => {
+    const { name, password, button } = await showFilledForm();
+    answerWith(429, { 'Retry-After': '700' });
+    await fireEvent.click(button);
+    await screen.findByText('Try again in 12 min');
+
+    await fireEvent.input(password, { target: { value: '' } });
+    await fireEvent.click(button);
+
+    await waitFor(() => expectError(password, 'Enter a password'));
+    expect(name.hasAttribute('aria-invalid')).toBe(false);
+    expect(document.querySelectorAll('p').length).toBe(1);
+    expect(fetch).toHaveBeenCalledOnce();
+  });
+
+  test('blocked, then pressed again: logs in with kept password', async () => {
+    const { button } = await showFilledForm();
+    answerWith(429, { 'Retry-After': '1' });
+    await fireEvent.click(button);
+    await screen.findByText('Try again in 1 min');
+
+    answerWith(204);
+    await fireEvent.click(button);
+
+    await waitFor(() => expect(onloggedin).toHaveBeenCalledOnce());
+    expect(fetch.mock.lastCall?.[1]?.body).toBe(
+      '{"name":"Ada ","password":" secret "}',
+    );
+    expect(document.querySelectorAll('[aria-invalid], p').length).toBe(0);
   });
 
   test('error 500: reports Server error', async () => {

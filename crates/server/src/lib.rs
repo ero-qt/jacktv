@@ -4,6 +4,7 @@ mod cause;
 mod hex;
 mod http;
 mod links;
+mod login_tries;
 mod page;
 mod private_file;
 mod report;
@@ -24,7 +25,7 @@ use axum::{
     Json, Router,
     body::Bytes,
     extract::{FromRequest, Request, State, rejection::JsonRejection},
-    http::{HeaderValue, StatusCode, header},
+    http::{HeaderMap, HeaderValue, StatusCode, header},
     middleware::map_response,
     response::{self, IntoResponse, Response},
     routing::{get, post, put},
@@ -37,6 +38,7 @@ use tokio::{task::spawn_blocking, time::sleep};
 pub use accounts::ACCOUNTS_FILE;
 use accounts::{Accounts, Profile};
 pub use links::LINKS_DIR;
+use login_tries::{LoginTries, caller_address};
 use page::show_file;
 pub use sessions::SESSIONS_FILE;
 use sessions::{SESSION_LENGTH, Sessions};
@@ -65,6 +67,7 @@ const WRONG_LOGIN_WAIT: Duration = Duration::from_secs(1);
 struct Service {
     accounts: Accounts,
     sessions: Sessions,
+    login_tries: LoginTries,
     vpn_file: VpnFile,
     setup: Setup,
 }
@@ -90,6 +93,7 @@ pub fn app(settings: Settings, system: impl System) -> Router {
     let service = Service {
         setup: Setup::new(settings, system),
         sessions: Sessions::new(&data_dir),
+        login_tries: LoginTries::default(),
         vpn_file: VpnFile::new(&data_dir),
         accounts: Accounts::new(data_dir),
     };
@@ -186,14 +190,25 @@ struct Login {
 
 async fn log_in(
     State(service): State<Arc<Service>>,
+    headers: HeaderMap,
     cookies: CookieJar,
     login: Result<Json<Login>, JsonRejection>,
 ) -> response::Result<(StatusCode, CookieJar)> {
     let login = read_body(login)?;
     let old_token = session_token(&cookies);
+    let login_try = service
+        .login_tries
+        .start(caller_address(&headers))
+        .map_err(too_many_tries)?;
 
     let token = run_blocking(move || {
-        let Some(account) = service.accounts.log_in(&login.name, &login.password)? else {
+        let account = service.accounts.log_in(&login.name, &login.password);
+        // only counts wrong logins
+        if !matches!(account, Ok(None)) {
+            service.login_tries.take_back(login_try);
+        }
+
+        let Some(account) = account? else {
             return Ok(None);
         };
         let token = service.sessions.start(&account, old_token.as_deref())?;
@@ -207,6 +222,15 @@ async fn log_in(
     };
 
     Ok((StatusCode::NO_CONTENT, cookies.add(session_cookie(token))))
+}
+
+fn too_many_tries(wait: Duration) -> impl IntoResponse {
+    let seconds = wait.as_nanos().div_ceil(Duration::from_secs(1).as_nanos());
+
+    (
+        StatusCode::TOO_MANY_REQUESTS,
+        [(header::RETRY_AFTER, seconds.to_string())],
+    )
 }
 
 async fn log_out(

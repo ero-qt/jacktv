@@ -1,6 +1,6 @@
 <script lang="ts">
-  import Form from './Form.svelte';
-  import { logIn, type AccountField } from './account';
+  import Form, { type FormError } from './Form.svelte';
+  import { logIn, type AccountField, type LoginResult } from './account';
   import type { RequestFailure } from './request';
 
   interface Props {
@@ -11,7 +11,7 @@
   let { onloggedin, onfailed }: Props = $props();
 
   let errors = $state<Partial<Record<AccountField, string>>>({});
-  let formError = $state<string>();
+  let formError = $state<FormError>();
 
   async function submit(name: string, password: string) {
     formError = undefined;
@@ -23,19 +23,27 @@
       return;
     }
 
-    let right: boolean;
+    let result: LoginResult;
     try {
-      right = await logIn(name, password);
+      result = await logIn(name, password);
     } catch (failure) {
       onfailed(failure as RequestFailure);
       return;
     }
 
-    if (right) {
+    if (result === 'logged_in') {
       await onloggedin();
+    } else if (result === 'wrong') {
+      formError = { text: 'Wrong name or password', wrongInput: true };
     } else {
-      formError = 'Wrong name or password';
+      formError = { text: retryText(result.retrySeconds), wrongInput: false };
     }
+  }
+
+  function retryText(seconds: number | null) {
+    return seconds === null
+      ? 'Try again later'
+      : `Try again in ${Math.ceil(seconds / 60)} min`;
   }
 </script>
 

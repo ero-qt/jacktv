@@ -169,6 +169,8 @@ Anyone who has the link can create the account, so keep it secret until you've u
 
 Open `https://203.0.113.5` without a code to log in again. Names are case-sensitive. A session ends when you log out or about 30 days after your last visit.
 
+After 10 wrong logins from the same IP address within 15 minutes, `jacktv` blocks all logins from this address until the oldest of the 10 is 15 minutes old. People behind the same address share the limit. Restarting `jacktv` resets it.
+
 | File in `/var/lib/jacktv` | Content |
 |---|---|
 | `links/<SHA-256 of the code>` | empty, makes the link valid until it's used |
@@ -183,7 +185,7 @@ Open `https://203.0.113.5` without a code to log in again. Names are case-sensit
 | `GET /` | | 200 with the setup page |
 | `POST /api/links/check` | `code` | 204 for a valid link or 404 for an invalid link |
 | `POST /api/accounts` | `code`, `name`, `password` | 201 with a session cookie, 404 for an invalid link, 409 for a taken name or 422 for a missing name or a password under 12 characters, with `name`, `password` or both in `wrong` |
-| `POST /api/login` | `name`, `password` | 204 with a session cookie or 401 after 1 second for a wrong name or password |
+| `POST /api/login` | `name`, `password` | 204 with a session cookie, 401 after 1 second for a wrong name or password or 429 with the seconds until the next try in `Retry-After` |
 | `POST /api/logout` | | 204, also without a session |
 | `GET /api/me` | | 200 with `name` and `admin` of the logged-in account or 401 without a session |
 | `PUT /api/vpn/file` | WireGuard file | 204 for a saved file, 401 without a session, 403 for an account that isn't an admin, 413 for too large a file or 422 with the missing keys in `missing` |

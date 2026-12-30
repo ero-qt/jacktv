@@ -6,6 +6,13 @@ export type AccountField = (typeof accountFields)[number];
 export type CreateResult =
   'created' | 'invalid_link' | 'name_taken' | { wrong: AccountField[] };
 
+export interface BlockedLogin {
+  /** Is `null` if the server didn't return a finite number above 0. */
+  retrySeconds: number | null;
+}
+
+export type LoginResult = 'logged_in' | 'wrong' | BlockedLogin;
+
 export interface Account {
   name: string;
   admin: boolean;
@@ -52,15 +59,23 @@ export async function createAccount(
   }
 }
 
-export async function logIn(name: string, password: string): Promise<boolean> {
+export async function logIn(
+  name: string,
+  password: string,
+): Promise<LoginResult> {
   const request = 'POST /api/login';
   const response = await send(request, json({ name, password }));
 
   switch (response.status) {
     case 204:
-      return true;
+      return 'logged_in';
     case 401:
-      return false;
+      return 'wrong';
+    case 429: {
+      const seconds = Number(response.headers.get('Retry-After'));
+      const usable = Number.isFinite(seconds) && seconds > 0;
+      return { retrySeconds: usable ? seconds : null };
+    }
     default:
       throw serverError(request, response);
   }

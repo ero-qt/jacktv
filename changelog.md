@@ -15,6 +15,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/2.0.0/),
 - Added `/etc/jacktv/env`, which `jacktv` and `jacktv-caddy` read `JACKTV_PUBLIC_IP` from.
 - Added `/whoami` on port 80, which returns the address that a request came from.
 - Added login and logout to the setup page. A session ends about 30 days after the last visit.
+- Added a limit of 10 wrong logins per IP address within 15 minutes. The login form shows the time until the next try.
 - Added a form for the VPN's WireGuard file to the setup page. Only admins can add the file.
 - Added a VPN test to the setup page. After the file is saved, `jacktv` connects the VPN and checks that the VPN hides the server's address and that the kill switch blocks traffic without the tunnel. The page shows the current action, the result and the time of each step.
 - Added the start of Jackett, Postgres and JackUI after the VPN has passed its test. The setup page shows the steps `Start Jackett` and `Start JackUI` and has a `Try again` button for a failed run.

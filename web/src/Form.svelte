@@ -1,3 +1,11 @@
+<script module lang="ts">
+  export interface FormError {
+    text: string;
+    /** Whether the boxes turn red and the password is removed. */
+    wrongInput: boolean;
+  }
+</script>
+
 <script lang="ts">
   import { tick } from 'svelte';
 
@@ -9,7 +17,7 @@
     button: string;
     passwordAutocomplete: 'current-password' | 'new-password';
     errors: Partial<Record<AccountField, string>>;
-    formError?: string;
+    formError?: FormError;
     onsubmit: (name: string, password: string) => Promise<void>;
   }
 
@@ -42,7 +50,9 @@
   }
 
   function errorText(field: AccountField) {
-    return errors[field] ?? (field === 'password' ? formError : undefined);
+    return (
+      errors[field] ?? (field === 'password' ? formError?.text : undefined)
+    );
   }
 
   function removeError(field: AccountField) {
@@ -68,7 +78,9 @@
     await tick();
     if (formError) {
       const password = form.querySelector<HTMLInputElement>('#password')!;
-      password.value = '';
+      if (formError.wrongInput) {
+        password.value = '';
+      }
       password.focus();
     } else {
       form.querySelector<HTMLInputElement>('[aria-invalid]')?.focus();
@@ -83,7 +95,9 @@
       <div class="flex items-baseline justify-between gap-3 text-label">
         <label class="font-semibold" for={id}>{label}</label>
         {#if errorText(id)}
-          <p id="{id}-error" class="text-note text-bad">{errorText(id)}</p>
+          <p id="{id}-error" class="text-note leading-tight text-bad">
+            {errorText(id)}
+          </p>
         {/if}
       </div>
       <!-- keeps names as typed because `Ada` and `ada` are different names -->
@@ -94,7 +108,7 @@
         {autocomplete}
         autocapitalize="none"
         spellcheck="false"
-        aria-invalid={errorId(id) ? 'true' : undefined}
+        aria-invalid={errors[id] || formError?.wrongInput ? 'true' : undefined}
         aria-describedby={errorId(id)}
         class="w-full rounded-field border border-line bg-field px-4 py-3 aria-[invalid=true]:border-bad aria-[invalid=true]:inset-ring aria-[invalid=true]:inset-ring-bad"
         oninput={() => removeError(id)}

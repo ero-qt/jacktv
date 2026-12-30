@@ -213,6 +213,27 @@ mod forged_forwarded_for {
 
         assert_eq!(addresses, caller.address);
     }
+
+    #[test]
+    fn does_not_give_new_login_tries() {
+        let environment = Environment::boot_with_program(&IMAGE);
+        let _program = environment.start_public_page();
+
+        let statuses: Vec<_> = (1..=11)
+            .map(|last_byte| {
+                let login = environment.request_public(&format!(
+                    "-o /dev/null -w '%{{http_code}}' -H 'Content-Type: application/json' \
+                     -H 'X-Forwarded-For: 192.0.2.{last_byte}' \
+                     -d '{{\"name\":\"{ADMIN_NAME}\",\"password\":\"wrong password\"}}' \
+                     https://{PUBLIC_ADDRESS}/api/login"
+                ));
+                login.stdout
+            })
+            .collect();
+
+        assert_eq!(statuses[..10], ["401"; 10]);
+        assert_eq!(statuses[10], "429");
+    }
 }
 
 mod login {
