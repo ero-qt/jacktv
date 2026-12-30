@@ -40,10 +40,11 @@ pub use links::LINKS_DIR;
 use page::show_file;
 pub use sessions::SESSIONS_FILE;
 use sessions::{SESSION_LENGTH, Sessions};
-use setup::Setup;
+pub use setup::FINISHED_FILE;
+use setup::{Setup, SetupStatus};
 pub use system::{LocalSystem, System};
 pub use vpn::{GLUETUN_FILE, VPN_FILE};
-use vpn::{VpnFile, VpnStatus, missing_keys};
+use vpn::{VpnFile, missing_keys};
 
 // browsers only store a `__Host-` cookie if it is `Secure`, has the path `/` and doesn't have
 // a domain
@@ -251,10 +252,10 @@ async fn save_vpn_file(
     }
 
     run_blocking(move || {
-        service.vpn_file.save(&content)?;
-        // starts here because this closure still ends if the browser closes the connection
-        service.setup.start();
-        Ok(())
+        // starts the run in this closure too because the closure still ends if the browser closes
+        // the connection
+        let save = || service.vpn_file.save(&content);
+        Ok(service.setup.replace_file(save)?)
     })
     .await?;
 
@@ -264,7 +265,7 @@ async fn save_vpn_file(
 async fn show_vpn_status(
     State(service): State<Arc<Service>>,
     cookies: CookieJar,
-) -> response::Result<(CookieJar, Json<VpnStatus>)> {
+) -> response::Result<(CookieJar, Json<SetupStatus>)> {
     let cookies = visit_as_admin(&service, cookies).await?;
 
     match service.setup.status() {

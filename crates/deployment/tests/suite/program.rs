@@ -168,6 +168,42 @@ esac
     }
 }
 
+mod vpn_gone_after_setup {
+    use super::*;
+
+    fn wait_for_status(program: &Program, expected: &str) -> Value {
+        let mut status = Value::Null;
+        wait_until(expected, Duration::from_secs(200), || {
+            status = read_status(program);
+            status["status"] == expected
+        });
+
+        status
+    }
+
+    #[test]
+    fn stops_apps_until_vpn_works() {
+        let environment = Environment::boot_with_program(&IMAGE);
+        let program = environment.start_program();
+        program.save_vpn_file(&environment.vpn_server.client_config());
+        assert_eq!(wait_for_result(&program)["status"], "finished");
+
+        environment.vpn_server.stop_wireguard();
+        let status = wait_for_status(&program, "failed");
+        assert_eq!(status["reason"], "no_connection", "{status}");
+        assert_eq!(status["steps"][1]["state"], "failed");
+        assert!(status["next_try_seconds"].is_u64(), "{status}");
+        assert_eq!(environment.containers(), Vec::<String>::new());
+
+        environment.vpn_server.start_wireguard();
+        wait_for_status(&program, "finished");
+        for unit in APP_UNITS {
+            assert_eq!(environment.unit_state(unit), "active", "{unit}");
+        }
+        assert_eq!(environment.leaked_packets(), 0);
+    }
+}
+
 mod vpn_never_healthy {
     use super::*;
 

@@ -5,6 +5,7 @@ jacktv helps you set up your own streaming service on your own server. Its Podma
 - The apps only reach the internet and DNS servers through [Gluetun](https://github.com/qdm12/gluetun)'s tunnel.
 - The apps can't reach other services on the server.
 - Everything stops with the VPN container and stays off until you or `jacktv` start the units again.
+- `jacktv` stops the apps when the [VPN stops working](#vpn-checks) and starts them again after a passed test.
 
 ## Units
 
@@ -93,7 +94,7 @@ sudo systemctl stop jacktv-vpn                     # stops the VPN and the apps
 sudo systemctl start jacktv-jackett jacktv-jackui  # starts the VPN and the apps without the VPN test
 ```
 
-The units don't start at boot.
+The units don't start at boot. `jacktv` starts the VPN and the apps again after you stop them because its [VPN checks](#vpn-checks) fail then. Stop `jacktv` first if you want them to stay off.
 
 ## Setup page
 
@@ -147,6 +148,7 @@ Open `http://127.0.0.1:8080` without a code to log in again. The setup page show
 | `sessions.json` | SHA-256 of each session's token, the ID of the session's account and the time of the last visit |
 | `wireguard/wg0.conf` | WireGuard file with your private key, unchanged |
 | `wireguard/gluetun.conf` | copy of `wg0.conf` for Gluetun, with the address of the VPN server if `Endpoint` has a name |
+| `setup_finished` | empty, exists after a run with the current WireGuard file has finished |
 
 | Address | Body | Status |
 |---|---|---|
@@ -177,7 +179,7 @@ The setup page shows the current action, the result and the time of each step.
 
 `jacktv` starts the apps with `systemctl start --job-mode=ignore-requirements`, so an app doesn't start if `jacktv-vpn` has stopped since the test. Without this option, systemd would start `jacktv-vpn` again without a test.
 
-`/whoami` has to return the IPv4 address that a request came from, as plain text without a line break. `jacktv` doesn't serve this address. If one of the first 3 steps fails, `jacktv` stops `jacktv-vpn` and shows the cause on the setup page. If an app doesn't start, `jacktv` stops the apps but not `jacktv-vpn`. `Try again` on the setup page then repeats all steps.
+`/whoami` has to return the IPv4 address that a request came from, as plain text without a line break. `jacktv` doesn't serve this address. If one of the first 3 steps fails, `jacktv` stops `jacktv-vpn` and shows the cause on the setup page. If an app doesn't start, `jacktv` stops the apps but not `jacktv-vpn`. `Try again` on the setup page repeats all steps after any failed run.
 
 `GET /api/vpn/status` returns this JSON:
 
@@ -186,6 +188,8 @@ The setup page shows the current action, the result and the time of each step.
 | `status` | `running`, `finished` or `failed`, a failed run is `running` until `jacktv-vpn` or the apps have stopped |
 | `reason` | why the run failed, only for `failed` |
 | `cause` | what went wrong, only for the reasons `no_connection`, `internal` and `app_not_started` |
+| `next_try_seconds` | seconds until `jacktv` [runs all steps again](#vpn-checks), rounded up, or `null` if it doesn't, only for `failed` |
+| `finished_before` | whether a run with the current WireGuard file has finished before |
 | `server` | name or address of the VPN server |
 | `public_ip` | `JACKTV_PUBLIC_IP` |
 | `vpn_address` | address that `/whoami` returned through the VPN |
@@ -200,17 +204,17 @@ The setup page shows the current action, the result and the time of each step.
 | `action` | current or failed action: `look_up_server`, `stop_unit`, `start_unit`, `request_through_vpn`, `stop_tunnel`, `request_without_tunnel`, `start_tunnel`, `start_jackett`, `start_postgres`, `start_jackui`, `request_health` or `null` |
 | `milliseconds` | time that the step has taken |
 
-A failed run has one of these reasons:
+`POST /api/apps/start` repeats any failed run. A failed run has one of these reasons:
 
 | `reason` | Description |
 |---|---|
 | `no_connection` | the VPN or its tunnel didn't start or stop, or `/whoami` didn't return an address |
-| `address_not_hidden` | `/whoami` returned `JACKTV_PUBLIC_IP` or a private address |
+| `address_not_hidden` | `/whoami` returned `JACKTV_PUBLIC_IP` or an address that isn't public |
 | `kill_switch_failed` | the request to `/whoami` got through while the tunnel was stopped |
 | `server_not_found` | `jacktv` didn't find an IPv4 address for the name in `server` |
 | `no_public_ip` | `JACKTV_PUBLIC_IP` isn't an IPv4 address |
 | `internal` | `jacktv` couldn't read or write its files or find the API key in `vpn.env` |
-| `app_not_started` | an app didn't start, `POST /api/apps/start` tries again |
+| `app_not_started` | an app didn't start |
 
 `cause` has a `type` and these values:
 
@@ -234,6 +238,17 @@ A failed run has one of these reasons:
 | `no_api_key` | `file` | the file doesn't have the API key for Gluetun |
 
 `seconds` is the time that `jacktv` or systemd waited. It's `null` for a request that `jacktv` doesn't repeat and for a unit without a time limit in systemd.
+
+### VPN checks
+
+After all steps have finished, `jacktv` requests `/whoami` through the VPN every 30 seconds. It stops `jacktv-vpn` and the apps in these cases:
+
+- 3 requests in a row don't return an IPv4 address within 10 seconds each.
+- 1 request returns `JACKTV_PUBLIC_IP` or an address that isn't public.
+
+The status is then `failed` at the step `check_address`. `jacktv` runs all steps again after 30 seconds, 1 minute, 2 minutes and then every 5 minutes until they finish. The setup page shows `Apps stopped` and the time until the next try. A new WireGuard file or `Try again` starts a run at once.
+
+`jacktv` also repeats a run that fails after a restart if `setup_finished` exists. It doesn't repeat a failed run with a new WireGuard file.
 
 ### Report
 

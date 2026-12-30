@@ -14,7 +14,7 @@ use crate::{
     },
 };
 
-async fn request_report(setup: &Setup, token: &str) -> Answer {
+pub(super) async fn request_report(setup: &Setup, token: &str) -> Answer {
     let request = Request::get("/api/vpn/report")
         .header(header::COOKIE, format!("{SESSION_COOKIE}={token}"))
         .body(Body::empty())

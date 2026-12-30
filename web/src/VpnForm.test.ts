@@ -1,5 +1,13 @@
 import { fireEvent, render, screen, waitFor } from '@testing-library/svelte';
-import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  onTestFinished,
+  test,
+  vi,
+} from 'vitest';
 
 import VpnForm from './VpnForm.svelte';
 import { failedStatus, finishedStatus, runningStatus } from './testVpnStatus';
@@ -20,6 +28,7 @@ afterEach(() => {
 });
 
 const starting = runningStatus('start_gluetun', 'start_unit');
+const startingAgain = { ...starting, finished_before: true };
 const startText = 'systemctl start jacktv-vpn';
 const startFailed = failedStatus(
   'start_gluetun',
@@ -34,6 +43,22 @@ const jackuiFailed = failedStatus(
   'app_not_started',
   { type: 'exit_code', unit: 'jacktv-jackui', code: 1 },
 );
+
+function stopped(nextTrySeconds: number) {
+  return failedStatus(
+    'check_address',
+    'request_through_vpn',
+    'no_connection',
+    { type: 'no_answer', seconds: 10 },
+    nextTrySeconds,
+  );
+}
+
+const jackuiStopped: VpnStatus = {
+  ...jackuiFailed,
+  finished_before: true,
+  next_try_seconds: 60,
+};
 
 const file = new File(['\ufeff[Interface]\r\n'], 'wg.conf');
 
@@ -69,7 +94,7 @@ function rows() {
     .map((row) => row.textContent.replace(/\s+/g, ' ').trim());
 }
 
-/** Expects the 5 steps with 1 of them marked as failed and a button for a new file. */
+/** Expects the 5 steps with 1 of them marked as failed and buttons for another run. */
 async function expectFailedRow(text: string) {
   const row = (await screen.findByText(text)).closest('li');
 
@@ -77,9 +102,11 @@ async function expectFailedRow(text: string) {
   expect(Array.from(document.querySelectorAll('li[data-failed]'))).toEqual([
     row,
   ]);
-  const input = screen.getByLabelText<HTMLInputElement>('New file');
-  await waitFor(() => expect(document.activeElement).toBe(input));
-  expect(input.disabled).toBe(false);
+  const tryAgain = screen.getByRole('button', { name: 'Try again' });
+  await waitFor(() => expect(document.activeElement).toBe(tryAgain));
+  expect(screen.getByLabelText<HTMLInputElement>('New file').disabled).toBe(
+    false,
+  );
 }
 
 async function expectError(input: HTMLInputElement, text: string) {
@@ -557,10 +584,9 @@ describe('test running', () => {
     expect(fetch).toHaveBeenCalledTimes(4);
   });
 
-  test('finished: shows results and stops polling', async () => {
+  test('finished: shows results', async () => {
     showForm(runningStatus('start_jackui', 'request_health'));
     await nextAnswer(200, finishedStatus);
-    await vi.advanceTimersByTimeAsync(5000);
 
     expect(screen.getByRole('heading').textContent).toBe('Setup finished');
     expect(rows()).toEqual([
@@ -633,7 +659,7 @@ describe('test running', () => {
       '/v1/vpn/status: status 401',
     ],
   ])(
-    'failed with $reason: marks failed row and offers New file',
+    'failed with $reason: marks failed row and offers another run',
     async (failure, text) => {
       showForm(starting);
       await nextAnswer(200, failure);
@@ -679,6 +705,7 @@ describe('test running', () => {
     [200, null],
     [200, { status: 'running' }],
     [200, { ...starting, status: 'other' }],
+    [200, { ...starting, finished_before: undefined }],
     [200, { ...starting, steps: [] }],
     [200, { ...starting, steps: starting.steps.slice(0, 3) }],
     [200, runningStatus('start_jackui', 'other' as 'start_jackui')],
@@ -688,6 +715,7 @@ describe('test running', () => {
     [200, { ...startFailed, cause: undefined }],
     [200, { ...startFailed, cause: { type: 'toString' } }],
     [200, { ...startFailed, steps: starting.steps }],
+    [200, { ...startFailed, next_try_seconds: undefined }],
   ])('answer %i with %j: reports Server error', async (status, body) => {
     showForm(starting);
     await nextAnswer(status, body);
@@ -722,12 +750,51 @@ describe('test running', () => {
 });
 
 describe('test failed', () => {
+  test('Try again pressed: posts to /api/apps/start', async () => {
+    showForm(startFailed);
+    answerWith(204);
+    answerWith(200, starting);
+    await fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+
+    await screen.findByText(startText);
+    expect(fetch.mock.calls).toEqual([
+      ['/api/apps/start', { method: 'POST' }],
+      ['/api/vpn/status', { method: 'GET' }],
+    ]);
+  });
+
+  test('Try again pressed: blocks New file', async () => {
+    const { input, box } = showForm(startFailed);
+    fetch.mockReturnValue(new Promise(() => {}));
+    await fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+
+    expect(screen.getByLabelText('New file')).toBe(input);
+    expect(input.disabled).toBe(true);
+    await drop(box, [file]);
+    await drop(box, [file, file]);
+    expect(rows().length).toBe(5);
+    expect(fetch).toHaveBeenCalledOnce();
+  });
+
   test('shows New file next to file name', () => {
     const { box } = showForm(startFailed);
 
     expect(box.parentElement!.textContent.trim()).toMatch(
       /^wg0\.conf\s+New file$/,
     );
+  });
+
+  test('focus on another element: keeps it', async () => {
+    vi.useFakeTimers();
+    showForm(starting);
+    const other = document.body.appendChild(document.createElement('button'));
+    onTestFinished(() => other.remove());
+    other.focus();
+    answerWith(200, startFailed);
+    await vi.advanceTimersByTimeAsync(250);
+
+    expect(screen.getByRole('button', { name: 'Try again' })).toBeTruthy();
+    expect(document.activeElement).toBe(other);
   });
 
   test('after reload: marks failed row and accepts new file', async () => {
@@ -768,15 +835,301 @@ describe('test failed', () => {
 });
 
 describe('setup finished', () => {
-  test('after reload: shows results without polling', async () => {
-    vi.useFakeTimers();
+  test('after reload: shows results', () => {
     showForm(finishedStatus);
-    await vi.advanceTimersByTimeAsync(5000);
 
     expect(screen.getByRole('heading').textContent).toBe('Setup finished');
     expect(screen.getByText('wg0.conf')).toBeTruthy();
     expect(screen.getAllByRole('listitem').length).toBe(5);
+  });
+
+  test('polls every 5 s: shows stopped apps', async () => {
+    vi.useFakeTimers();
+    showForm(finishedStatus);
+    answerWith(200, finishedStatus);
+    await vi.advanceTimersByTimeAsync(4999);
     expect(fetch).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(fetch).toHaveBeenCalledOnce();
+
+    answerWith(200, stopped(30));
+    await vi.advanceTimersByTimeAsync(5000);
+
+    expect(screen.getByRole('heading').textContent).toBe('Apps stopped');
+  });
+
+  test('VPN stops: shows Apps stopped before the run ends', async () => {
+    vi.useFakeTimers();
+    showForm(finishedStatus);
+    answerWith(200, {
+      ...stopped(30),
+      status: 'running',
+      reason: undefined,
+      next_try_seconds: undefined,
+    });
+    await vi.advanceTimersByTimeAsync(5000);
+
+    expect(screen.getByRole('heading').textContent).toBe('Apps stopped');
+  });
+
+  test('server gone for 2 polls: keeps results and polls again', async () => {
+    vi.useFakeTimers();
+    showForm(finishedStatus);
+    fetch.mockRejectedValueOnce(new TypeError('Failed to fetch'));
+    answerWith(502);
+    await vi.advanceTimersByTimeAsync(10000);
+    expect(fetch).toHaveBeenCalledTimes(2);
+    expect(screen.getByRole('heading').textContent).toBe('Setup finished');
+
+    answerWith(200, stopped(30));
+    await vi.advanceTimersByTimeAsync(5000);
+
+    expect(screen.getByRole('heading').textContent).toBe('Apps stopped');
+    expect(onfailed).not.toHaveBeenCalled();
+  });
+});
+
+describe('apps stopped', () => {
+  async function nextAnswer(body: object) {
+    answerWith(200, body);
+    await vi.advanceTimersByTimeAsync(1000);
+  }
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+  });
+
+  test('shows cause, next try and buttons', () => {
+    showForm(stopped(28));
+
+    expect(screen.getByRole('heading').textContent).toBe('Apps stopped');
+    expect(screen.getByText('Next try in 28 s')).toBeTruthy();
+    expect(screen.queryByText('wg0.conf')).toBeNull();
+    expect(rows()).toEqual([
+      'Start Gluetun 1.2 s connected to nl1.example.com',
+      'Check address /whoami: no answer for 10 s',
+      'Check kill switch',
+      'Start Jackett',
+      'Start JackUI',
+    ]);
+    expect(document.querySelectorAll('li[data-failed]').length).toBe(1);
+    expect(screen.getByLabelText('New file')).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Show report' })).toBeTruthy();
+  });
+
+  test('polls every second: counts down silently', async () => {
+    showForm(stopped(62));
+    const announcement = screen.getByRole('status');
+    const text = announcement.textContent;
+
+    for (const [seconds, line] of [
+      [61, 'Next try in 1 min'],
+      [60, 'Next try in 1 min'],
+      [59, 'Next try in 59 s'],
+    ] as const) {
+      await nextAnswer(stopped(seconds));
+
+      expect(screen.getByText(line)).toBeTruthy();
+      expect(announcement.textContent).toBe(text);
+    }
+    expect(fetch).toHaveBeenCalledTimes(3);
+  });
+
+  test('slow answers: still polls every second', async () => {
+    showForm(stopped(30));
+    fetch.mockImplementation(async () => {
+      await new Promise((done) => setTimeout(done, 400));
+      return new Response(JSON.stringify(stopped(20)));
+    });
+    await vi.advanceTimersByTimeAsync(5000);
+
+    expect(fetch).toHaveBeenCalledTimes(5);
+  });
+
+  test.each([
+    ['countdown', stopped(30)],
+    ['next run', startingAgain],
+  ])('server gone during %s: polls again', async (_, status) => {
+    showForm(stopped(31));
+    await nextAnswer(status);
+    fetch.mockRejectedValueOnce(new TypeError('Failed to fetch'));
+    fetch.mockImplementation(
+      async () => new Response(JSON.stringify(stopped(28))),
+    );
+    await vi.advanceTimersByTimeAsync(2000);
+
+    expect(screen.getByText('Next try in 28 s')).toBeTruthy();
+    expect(onfailed).not.toHaveBeenCalled();
+  });
+
+  test('counts down: keeps focus', async () => {
+    showForm(stopped(30));
+    const report = screen.getByRole('button', { name: 'Show report' });
+    report.focus();
+
+    await nextAnswer(stopped(29));
+
+    expect(document.activeElement).toBe(report);
+  });
+
+  test('next run fails: does not focus Try again', async () => {
+    showForm(startingAgain);
+    await nextAnswer(stopped(30));
+
+    expect(screen.getByRole('button', { name: 'Try again' })).toBeTruthy();
+    expect(document.activeElement).toBe(document.body);
+  });
+
+  test('next run: keeps heading until it finishes', async () => {
+    showForm(stopped(1));
+    await nextAnswer(startingAgain);
+    expect(screen.getByRole('heading').textContent).toBe('Apps stopped');
+    expect(screen.getByText('wg0.conf')).toBeTruthy();
+    expect(rows()[0]).toBe('Start Gluetun 0.0 s systemctl start jacktv-vpn');
+
+    await nextAnswer(finishedStatus);
+    expect(screen.getByRole('heading').textContent).toBe('Setup finished');
+  });
+
+  test('app failed: offers Try again', () => {
+    showForm(jackuiStopped);
+
+    expect(screen.getByRole('heading').textContent).toBe('Apps stopped');
+    expect(screen.getByText('Next try in 1 min')).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Try again' })).toBeTruthy();
+  });
+
+  test('next run: keeps report open', async () => {
+    HTMLDialogElement.prototype.showModal = vi.fn();
+    showForm(stopped(2));
+    fetch.mockResolvedValueOnce(new Response('report text'));
+    await fireEvent.click(screen.getByRole('button', { name: 'Show report' }));
+    await vi.advanceTimersByTimeAsync(0);
+
+    await nextAnswer(startingAgain);
+
+    expect(document.querySelector('textarea')?.value).toBe('report text');
+    expect(screen.queryByRole('button', { name: 'Show report' })).toBeNull();
+  });
+
+  test.each(['New file', 'Try again'])(
+    '%s during a poll: ignores its old answer',
+    async (name) => {
+      const { input } = showForm(
+        name === 'New file' ? stopped(30) : jackuiStopped,
+      );
+      const poll = Promise.withResolvers<Response>();
+      fetch.mockReturnValueOnce(poll.promise);
+      await vi.advanceTimersByTimeAsync(1000);
+      answerWith(204);
+      answerWith(200, starting);
+      await (name === 'New file'
+        ? choose(input)
+        : fireEvent.click(screen.getByRole('button', { name })));
+      await vi.advanceTimersByTimeAsync(10);
+
+      poll.resolve(new Response(JSON.stringify(stopped(29))));
+      await vi.advanceTimersByTimeAsync(10);
+
+      expect(screen.getByText(startText)).toBeTruthy();
+      expect(fetch).toHaveBeenCalledTimes(3);
+    },
+  );
+
+  test.each([
+    ['running', startingAgain],
+    ['finished', finishedStatus],
+    ['failed at an app', jackuiStopped],
+  ])(
+    'next run %s while file dialog is open: puts chosen file',
+    async (_, nextStatus) => {
+      const { input, box } = showForm(stopped(1));
+      await fireEvent.click(input);
+      await nextAnswer(nextStatus);
+      expect(box.hidden).toBe(true);
+
+      answerWith(204);
+      answerWith(200, starting);
+      await choose(input);
+      await vi.advanceTimersByTimeAsync(10);
+
+      expect(fetch.mock.calls[1][0]).toBe('/api/vpn/file');
+      expect(screen.getByText('wg.conf')).toBeTruthy();
+      expect(document.querySelector('input')).toBeNull();
+    },
+  );
+
+  test('file dialog canceled during next run: removes New file', async () => {
+    const { input } = showForm(stopped(1));
+    await fireEvent.click(input);
+    await nextAnswer(startingAgain);
+
+    await fireEvent(input, new Event('cancel'));
+
+    expect(document.querySelector('input')).toBeNull();
+  });
+
+  test('2 failed runs in a row: counts down again', async () => {
+    showForm(stopped(1));
+    await nextAnswer(startingAgain);
+    await nextAnswer(stopped(60));
+
+    expect(screen.getByRole('heading').textContent).toBe('Apps stopped');
+    expect(screen.getByText('Next try in 1 min')).toBeTruthy();
+    await nextAnswer(stopped(59));
+    expect(screen.getByText('Next try in 59 s')).toBeTruthy();
+  });
+
+  test('next run fails without next try: stops polling', async () => {
+    showForm(stopped(1));
+    await nextAnswer(startFailed);
+    await vi.advanceTimersByTimeAsync(5000);
+
+    expect(screen.getByRole('heading').textContent).toBe('Add your VPN');
+    expect(screen.getByText('wg0.conf')).toBeTruthy();
+    expect(fetch).toHaveBeenCalledOnce();
+  });
+
+  test('form gone: stops polling', async () => {
+    const { unmount } = showForm(stopped(30));
+    unmount();
+    await vi.advanceTimersByTimeAsync(5000);
+
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  test('after reload during next run: shows Apps stopped', () => {
+    showForm(startingAgain);
+
+    expect(screen.getByRole('heading').textContent).toBe('Apps stopped');
+  });
+
+  test('new file in another tab: shows Add your VPN', async () => {
+    showForm(stopped(30));
+    await nextAnswer(starting);
+
+    expect(screen.getByRole('heading').textContent).toBe('Add your VPN');
+  });
+
+  test('Try again pressed: keeps heading', async () => {
+    showForm(jackuiStopped);
+    answerWith(204);
+    answerWith(200, startingAgain);
+    await fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+    await vi.advanceTimersByTimeAsync(10);
+
+    expect(screen.getByText(startText)).toBeTruthy();
+    expect(screen.getByRole('heading').textContent).toBe('Apps stopped');
+  });
+
+  test('new file: shows Add your VPN', async () => {
+    const { input } = showForm(stopped(30));
+    answerWith(204);
+    answerWith(200, starting);
+    await choose(input);
+    await vi.advanceTimersByTimeAsync(10);
+
+    expect(screen.getByRole('heading').textContent).toBe('Add your VPN');
   });
 });
 
@@ -869,14 +1222,13 @@ describe('app failed', () => {
     await waitFor(() => expect(getTryAgain().disabled).toBe(false));
   });
 
-  test('VPN test fails after Try again: offers New file', async () => {
+  test('VPN test fails after Try again: offers New file too', async () => {
     showForm(jackuiFailed);
     answerWith(204);
     answerWith(200, startFailed);
     await press();
 
     await expectFailedRow(startFailedText);
-    expect(screen.queryByRole('button', { name: 'Try again' })).toBeNull();
   });
 
   test('file gone after Try again: shows empty box', async () => {

@@ -147,9 +147,13 @@ export interface VpnStep {
 
 export interface VpnStatus {
   status: (typeof runStates)[number];
+  /** Whether a run with the current WireGuard file has finished before. */
+  finished_before: boolean;
   /** Only for a failed run. */
   reason?: keyof typeof failureTexts;
   cause?: Cause;
+  /** Time until the next run, `null` if the run doesn't repeat by itself. */
+  next_try_seconds?: number | null;
   /** Name or address of the VPN server. */
   server: string | null;
   public_ip: string | null;
@@ -217,6 +221,14 @@ export function failureText(status: VpnStatus): string | undefined {
     status.reason &&
     `${stepTexts[step.name].subject}: ${failureTexts[status.reason](status, step)}`
   );
+}
+
+export function nextTryText(seconds: number): string {
+  // rounds minutes down because `1 min` would otherwise only show for 1 second before `59 s`
+  const time =
+    seconds < 60 ? `${seconds} s` : `${Math.floor(seconds / 60)} min`;
+
+  return `Next try in ${time}`;
 }
 
 /** Counts the saved file and the finished steps, up to 6. */
@@ -325,10 +337,12 @@ function hasCause(reason: string, cause: any): boolean {
 }
 
 function isVpnStatus(answer: any): answer is VpnStatus {
-  const { status, reason, cause, steps } = answer ?? {};
+  const { status, finished_before, reason, cause, next_try_seconds, steps } =
+    answer ?? {};
 
   return (
     runStates.includes(status) &&
+    typeof finished_before === 'boolean' &&
     Array.isArray(steps) &&
     steps.length === stepNames.length &&
     steps.every(
@@ -339,6 +353,7 @@ function isVpnStatus(answer: any): answer is VpnStatus {
     (status !== 'failed' ||
       (Object.hasOwn(failureTexts, reason) &&
         hasCause(reason, cause) &&
+        (next_try_seconds === null || typeof next_try_seconds === 'number') &&
         steps.some(({ state }) => state === 'failed')))
   );
 }

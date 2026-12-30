@@ -1,6 +1,7 @@
 mod gluetun;
 mod vpn_status;
 mod vpn_test;
+mod vpn_watch;
 
 use std::{
     collections::HashMap,

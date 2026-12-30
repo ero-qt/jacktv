@@ -346,6 +346,27 @@ describe('VPN test running', () => {
     expect(litBars()).toBe(6);
   });
 
+  test('VPN stops after setup: turns off bars of stopped steps', async () => {
+    answerWith(200, finishedStatus);
+    await vi.advanceTimersByTimeAsync(250);
+    expect(litBars()).toBe(7);
+
+    answerWith(
+      200,
+      failedStatus(
+        'check_address',
+        'request_through_vpn',
+        'address_not_hidden',
+        undefined,
+        30,
+      ),
+    );
+    await vi.advanceTimersByTimeAsync(5000);
+
+    expect(screen.getByRole('heading').textContent).toBe('Apps stopped');
+    expect(litBars()).toBe(3);
+  });
+
   test('VPN test fails: keeps bars of finished steps', async () => {
     answerWith(200, runningStatus('check_kill_switch', 'start_tunnel'));
     await vi.advanceTimersByTimeAsync(250);

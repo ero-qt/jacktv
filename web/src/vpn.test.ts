@@ -1,7 +1,7 @@
 import { expect, test } from 'vitest';
 
 import { failedStatus } from './testVpnStatus';
-import { type Cause, failureText } from './vpn';
+import { type Cause, failureText, nextTryText } from './vpn';
 
 const unit = 'jacktv-vpn';
 
@@ -64,4 +64,17 @@ test('wrong answer of /whoami', () => {
   expect(failureText(status)).toBe(
     'Address: /whoami: answer isn’t an IPv4 address',
   );
+});
+
+test.each([
+  [1, 'Next try in 1 s'],
+  [28, 'Next try in 28 s'],
+  [59, 'Next try in 59 s'],
+  [60, 'Next try in 1 min'],
+  [119, 'Next try in 1 min'],
+  [120, 'Next try in 2 min'],
+  [299, 'Next try in 4 min'],
+  [300, 'Next try in 5 min'],
+])('%i seconds left: %s', (seconds, text) => {
+  expect(nextTryText(seconds)).toBe(text);
 });

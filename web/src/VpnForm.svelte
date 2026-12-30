@@ -10,6 +10,7 @@
   import {
     appFailed,
     failureText,
+    nextTryText,
     readVpnStatus,
     saveVpnFile,
     type SaveResult,
@@ -30,12 +31,18 @@
 
   let { status = $bindable(), onloggedout, onfailed }: Props = $props();
 
-  // often enough to show most actions of a run
-  const pollMilliseconds = 250;
+  const pollMilliseconds = {
+    // often enough to show most actions of a run
+    running: 250,
+    finished: 5000,
+    // counts down the seconds until the next run
+    failed: 1000,
+  };
   // name of the saved file on the server
   const savedName = 'wg0.conf';
 
   let input = $state<HTMLInputElement>();
+  let tryAgainButton = $state<HTMLButtonElement>();
   let report = $state<Report>();
   let readingReport = $state(false);
   let file = $state<File>();
@@ -43,13 +50,21 @@
   let missing = $state<VpnKey[]>([]);
   let dragging = $state(false);
   let starting = $state(false);
+  // keeps the input of `New file` while its file dialog is open because the next run would otherwise
+  // remove the input and lose the chosen file
+  let choosing = $state(false);
 
   const saving = $derived(file !== undefined && !status);
-  const canTryAgain = $derived(status !== undefined && appFailed(status));
-  const needsNewFile = $derived(status?.status === 'failed' && !canTryAgain);
-  const title = $derived(
-    status?.status === 'finished' ? 'Setup finished' : 'Add your VPN',
+  const canTryAgain = $derived(status?.status === 'failed');
+  const offersNewFile = $derived(
+    status?.status === 'failed' && !appFailed(status),
   );
+  const title = $derived.by(() => {
+    if (status?.status === 'finished') {
+      return 'Setup finished';
+    }
+    return status?.finished_before ? 'Apps stopped' : 'Add your VPN';
+  });
   const announcement = $derived.by(() => {
     if (status?.status === 'finished') {
       return title;
@@ -64,17 +79,15 @@
   // ignores answers after a logout because they would replace the login form
   let destroyed = false;
   let pollTimer: number | undefined;
-  onMount(() => {
-    if (status?.status === 'running') {
-      pollLater();
-    }
-  });
+  let latestPoll = 0;
+  onMount(() => pollLater(performance.now()));
   onDestroy(() => {
     destroyed = true;
     clearTimeout(pollTimer);
   });
 
   function choose() {
+    choosing = false;
     const files = Array.from(input!.files ?? []);
     // lets people choose the same file again because browsers only report a changed value
     input!.value = '';
@@ -83,6 +96,9 @@
 
   function drop(event: DragEvent) {
     dragging = false;
+    if (starting) {
+      return;
+    }
     save(Array.from(event.dataTransfer?.files ?? []));
   }
 
@@ -90,6 +106,7 @@
     if (saving || files.length === 0) {
       return;
     }
+    stopPolling();
     if (files.length > 1) {
       await showError('Drop 1 file');
       return;
@@ -137,6 +154,7 @@
 
   async function tryAgain() {
     starting = true;
+    stopPolling();
     let result: StartResult;
     try {
       result = await startApps();
@@ -155,28 +173,60 @@
     } else {
       await poll();
       starting = false;
+      // focuses again because `poll` can't focus the button while it's disabled
+      await focusTryAgain();
     }
   }
 
-  function pollLater() {
-    // clears the timer because 2 polls can run at once if `Show report` and `Try again` are
-    // pressed together
+  /** Returns whether a failed run repeats by itself. */
+  function repeatsByItself(
+    status: VpnStatus,
+  ): status is VpnStatus & { next_try_seconds: number } {
+    return typeof status.next_try_seconds === 'number';
+  }
+
+  /** Polls again unless the status can't change by itself. */
+  function pollLater(lastStart: number) {
+    if (!status || (status.status === 'failed' && !repeatsByItself(status))) {
+      return;
+    }
+
+    // counts from the start of the last poll because the countdown would otherwise skip seconds
+    const nextStart = lastStart + pollMilliseconds[status.status];
+    pollTimer = window.setTimeout(poll, nextStart - performance.now());
+  }
+
+  /**
+   * Stops the timer of the next poll and drops the answer of a running poll because it's older than
+   * the next change.
+   */
+  function stopPolling() {
     clearTimeout(pollTimer);
-    pollTimer = window.setTimeout(poll, pollMilliseconds);
+    latestPoll++;
   }
 
   async function poll() {
+    stopPolling();
+    const number = latestPoll;
+    const start = performance.now();
+
     let result: StatusResult;
     try {
       result = await readVpnStatus();
     } catch (failure) {
-      if (!destroyed) {
+      if (destroyed || number !== latestPoll) {
+        return;
+      }
+      // keeps an open page through a restart of the server or a short network failure
+      if (status?.status === 'finished' || status?.finished_before) {
+        pollLater(start);
+      } else {
         onfailed(failure as RequestFailure);
       }
       return;
     }
 
-    if (destroyed) {
+    if (destroyed || number !== latestPoll) {
       return;
     }
     if (result === 'logged_out') {
@@ -186,11 +236,8 @@
       await enableInput();
     } else {
       status = result;
-      if (result.status === 'running') {
-        pollLater();
-      } else if (result.status === 'failed' && !appFailed(result)) {
-        await focusInput();
-      }
+      pollLater(start);
+      await focusTryAgain();
     }
   }
 
@@ -203,12 +250,21 @@
 
   async function enableInput() {
     file = undefined;
-    await focusInput();
-  }
-
-  async function focusInput() {
     await tick();
     input?.focus();
+  }
+
+  /** Focuses `Try again` after a failed VPN step if the focused element was removed. */
+  async function focusTryAgain() {
+    await tick();
+    if (
+      status &&
+      offersNewFile &&
+      !repeatsByItself(status) &&
+      document.activeElement === document.body
+    ) {
+      tryAgainButton?.focus();
+    }
   }
 </script>
 
@@ -222,13 +278,16 @@
 <p role="status" class="sr-only">{announcement}</p>
 {#if status}
   <div class="mt-3 flex gap-3 text-note text-soft">
-    <p class="min-w-0 flex-1 truncate">
-      {file?.name ?? savedName}
+    <p class="min-w-0 flex-1 truncate tabular-nums">
+      {repeatsByItself(status)
+        ? nextTryText(status.next_try_seconds)
+        : (file?.name ?? savedName)}
     </p>
-    {#if needsNewFile}
+    {#if offersNewFile || choosing}
       <!-- has padding because the text alone is too small to touch -->
       <label
-        class="-my-3 cursor-pointer py-3 font-semibold whitespace-nowrap text-ink underline underline-offset-4"
+        hidden={!offersNewFile}
+        class="-my-3 py-3 font-semibold whitespace-nowrap text-ink underline underline-offset-4 not-has-disabled:cursor-pointer"
         ondrop={drop}
       >
         New file
@@ -236,6 +295,9 @@
           bind:this={input}
           type="file"
           class="sr-only"
+          disabled={starting}
+          onclick={() => (choosing = true)}
+          oncancel={() => (choosing = false)}
           onchange={choose}
         />
       </label>
@@ -304,6 +366,7 @@
 {/if}
 {#if canTryAgain}
   <button
+    bind:this={tryAgainButton}
     class="relative isolate mt-3 ml-auto block cursor-pointer overflow-clip rounded-field bg-main p-3.75 text-on-main disabled:cursor-default"
     aria-label="Try again"
     title="Try again"

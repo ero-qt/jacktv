@@ -121,7 +121,7 @@ impl<S: System> Worker<S> {
         }
     }
 
-    async fn wait_for_vpn<T>(
+    pub(super) async fn wait_for_vpn<T>(
         &self,
         answer: impl Future<Output = Result<T, RequestError>>,
     ) -> Result<T, Failure> {
@@ -170,7 +170,7 @@ impl<S: System> Worker<S> {
     }
 }
 
-fn check_address(address: Ipv4Addr, public_ip: Ipv4Addr) -> Result<(), Failure> {
+pub(super) fn check_address(address: Ipv4Addr, public_ip: Ipv4Addr) -> Result<(), Failure> {
     // private range of internet providers and VPNs like Tailscale (RFC 6598)
     let is_shared = matches!(address.octets(), [100, 64..=127, ..]);
 

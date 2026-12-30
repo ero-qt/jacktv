@@ -3,7 +3,7 @@ use std::{
     time::SystemTime,
 };
 
-use serde::Serialize;
+use serde::{Serialize, Serializer};
 use serde_json::json;
 use tokio::time::Instant;
 
@@ -44,7 +44,16 @@ pub(crate) struct VpnStatus {
 enum RunState {
     Running,
     Finished,
-    Failed(Failure),
+    Failed {
+        #[serde(flatten)]
+        failure: Failure,
+        /// Start of the next run. `None` if this run doesn't repeat by itself.
+        #[serde(
+            rename = "next_try_seconds",
+            serialize_with = "serialize_seconds_until"
+        )]
+        next_try: Option<Instant>,
+    },
 }
 
 #[derive(Clone, Serialize)]
@@ -156,6 +165,17 @@ impl Action {
     }
 }
 
+impl Step {
+    fn waiting(name: StepName) -> Self {
+        Self {
+            name,
+            state: StepState::Waiting,
+            action: None,
+            milliseconds: 0,
+        }
+    }
+}
+
 impl VpnStatus {
     /// Starts the first step.
     pub(crate) fn new() -> Self {
@@ -166,12 +186,7 @@ impl VpnStatus {
             StepName::StartJackett,
             StepName::StartJackui,
         ]
-        .map(|name| Step {
-            name,
-            state: StepState::Waiting,
-            action: None,
-            milliseconds: 0,
-        });
+        .map(Step::waiting);
         steps[0].state = StepState::Running;
 
         Self {
@@ -213,8 +228,21 @@ impl VpnStatus {
         self.steps[self.current].state = StepState::Failed;
     }
 
-    pub(crate) fn fail(&mut self, failure: Failure, report: String) {
-        self.state = RunState::Failed(failure);
+    /// Returns a finished run to the step `check_address`, which counts its time from `check_start`.
+    pub(crate) fn return_to_address_check(&mut self, check_start: Instant) {
+        self.state = RunState::Running;
+        self.current = 1;
+        self.current_start = check_start;
+
+        for step in &mut self.steps[self.current..] {
+            *step = Step::waiting(step.name);
+        }
+        self.steps[self.current].state = StepState::Running;
+        self.set_action(Action::RequestThroughVpn);
+    }
+
+    pub(crate) fn fail(&mut self, failure: Failure, report: String, next_try: Option<Instant>) {
+        self.state = RunState::Failed { failure, next_try };
         self.report = Some(report);
     }
 
@@ -231,4 +259,22 @@ impl VpnStatus {
             step.milliseconds = self.current_start.elapsed().as_millis();
         }
     }
+}
+
+/// Writes the seconds until `time`, rounded up. Writes at least 1 because the next run can start a
+/// moment after `time`.
+fn serialize_seconds_until<S: Serializer>(
+    time: &Option<Instant>,
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    time.map(|time| {
+        let left = time.saturating_duration_since(Instant::now());
+        left.as_millis().div_ceil(1000).max(1)
+    })
+    .serialize(serializer)
+}
+
+#[cfg(test)]
+mod tests {
+    mod next_try;
 }

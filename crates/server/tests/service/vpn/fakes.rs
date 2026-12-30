@@ -122,6 +122,8 @@ pub(super) struct FakeSystem {
     pub(super) app_starts: Arc<Semaphore>,
     calls: Arc<Mutex<Vec<String>>>,
     tunnel: Arc<Mutex<Tunnel>>,
+    /// Replaces the proxy's responses while the tunnel runs.
+    tunnel_answer: Arc<Mutex<Option<Option<String>>>>,
     jackui_start: Arc<Mutex<Option<Instant>>>,
     failed_units: Arc<Mutex<HashSet<&'static str>>>,
     log_dir: Arc<Mutex<PathBuf>>,
@@ -142,6 +144,7 @@ impl FakeSystem {
             app_starts: Arc::new(Semaphore::new(Semaphore::MAX_PERMITS)),
             calls: Arc::default(),
             tunnel: Arc::new(Mutex::new(Tunnel::Fresh)),
+            tunnel_answer: Arc::default(),
             jackui_start: Arc::default(),
             failed_units: Arc::default(),
             log_dir: Arc::default(),
@@ -182,6 +185,11 @@ impl FakeSystem {
         self.app_starts.forget_permits(Semaphore::MAX_PERMITS);
     }
 
+    /// Changes the proxy's responses while the tunnel runs. The proxy doesn't respond for `None`.
+    pub(super) fn change_tunnel_answer(&self, answer: Option<String>) {
+        *self.tunnel_answer.lock().unwrap() = Some(answer);
+    }
+
     /// All calls of the units, the control server, the proxy, JackUI and the lookup in their order.
     pub(super) fn calls(&self) -> MutexGuard<'_, Vec<String>> {
         self.calls.lock().unwrap()
@@ -217,6 +225,12 @@ impl FakeSystem {
 
     fn proxy_response(&self) -> Option<String> {
         let tunnel = *self.tunnel.lock().unwrap();
+        if tunnel != Tunnel::Stopped
+            && let Some(answer) = self.tunnel_answer.lock().unwrap().clone()
+        {
+            return answer;
+        }
+
         let answer = match tunnel {
             Tunnel::Fresh => &self.behavior.before_stop,
             Tunnel::Stopped => &self.behavior.without_tunnel,

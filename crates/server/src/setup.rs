@@ -1,26 +1,59 @@
 mod unit_failure;
 
 use std::{
+    fs, io,
+    path::{Path, PathBuf},
     sync::{Arc, Mutex, MutexGuard, PoisonError},
-    time::SystemTime,
+    time::{Duration, SystemTime},
 };
 
-use tokio::{select, sync::watch};
+use serde::Serialize;
+use tokio::{
+    select,
+    sync::watch,
+    time::{Instant, sleep_until},
+};
 
 use crate::{
-    Settings, System, report,
+    Settings, System, private_file, report,
     system::short_name,
-    vpn::{Action, VPN_FILE, VPN_UNIT, VpnStatus},
+    vpn::{Action, Failure, VPN_FILE, VPN_UNIT, VpnStatus},
 };
 
-#[derive(Default)]
-struct State {
-    /// Number of the latest run, 0 before the first run.
-    run: u64,
-    status: Option<VpnStatus>,
+/// Path of the empty file in the data folder that exists after a run with the current WireGuard file
+/// has finished.
+pub const FINISHED_FILE: &str = "setup_finished";
+
+/// Times between a failure and the next run. The last one repeats.
+const WAITS: [Duration; 4] = [
+    Duration::from_secs(30),
+    Duration::from_secs(60),
+    Duration::from_secs(2 * 60),
+    Duration::from_secs(5 * 60),
+];
+
+/// Status of the latest run as the API returns it.
+#[derive(Serialize)]
+pub(crate) struct SetupStatus {
+    #[serde(flatten)]
+    run: VpnStatus,
+    /// Whether a run with the current WireGuard file has finished before.
+    finished_before: bool,
 }
 
-/// Tests the VPN in the background and starts the apps after a passed test.
+struct State {
+    /// Number of the latest run, 0 before the first run. A run that repeats by itself keeps its
+    /// number.
+    run: u64,
+    status: Option<VpnStatus>,
+    /// Whether a run with the current WireGuard file has finished before.
+    finished_before: bool,
+    /// Path of the file that keeps `finished_before` through a restart of `jacktv`.
+    finished_file: PathBuf,
+}
+
+/// Tests the VPN in the background, starts the apps after a passed test and stops them when the VPN
+/// stops working.
 pub(crate) struct Setup {
     state: Arc<Mutex<State>>,
     latest_run: watch::Sender<u64>,
@@ -36,7 +69,15 @@ impl Setup {
             .try_exists()
             .unwrap_or(true);
 
-        let state = Arc::default();
+        let finished_file = settings.data_dir.join(FINISHED_FILE);
+        let state = Arc::new(Mutex::new(State {
+            run: 0,
+            status: None,
+            // repeats runs if the folder is unreadable because the apps could otherwise stay off
+            // after a short disk error
+            finished_before: finished_file.try_exists().unwrap_or(true),
+            finished_file,
+        }));
         let (latest_run, runs) = watch::channel(0);
         let worker = Worker {
             settings,
@@ -54,7 +95,32 @@ impl Setup {
 
     /// Starts a new run, which replaces the current run.
     pub(crate) fn start(&self) {
+        self.start_locked(&mut lock(&self.state));
+    }
+
+    /// Replaces the WireGuard file and starts a new run.
+    pub(crate) fn replace_file(&self, save: impl FnOnce() -> io::Result<()>) -> io::Result<()> {
+        // stays locked because an older run could otherwise finish with the old file and create
+        // `finished_file` again
         let mut state = lock(&self.state);
+        match fs::remove_file(&state.finished_file) {
+            Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
+            _ => {}
+        }
+
+        if let Err(error) = save() {
+            if state.finished_before {
+                create_finished_file(&state.finished_file);
+            }
+            return Err(error);
+        }
+
+        state.finished_before = false;
+        self.start_locked(&mut state);
+        Ok(())
+    }
+
+    fn start_locked(&self, state: &mut State) {
         state.run += 1;
         state.status = Some(VpnStatus::new());
 
@@ -65,7 +131,7 @@ impl Setup {
 
     /// Starts a new run if there was a run before and returns whether it did.
     pub(crate) fn start_again(&self) -> bool {
-        let ran_before = self.status().is_some();
+        let ran_before = lock(&self.state).status.is_some();
         if ran_before {
             self.start();
         }
@@ -78,15 +144,33 @@ impl Setup {
     }
 
     /// Returns `None` before the first run.
-    pub(crate) fn status(&self) -> Option<VpnStatus> {
-        let mut status = lock(&self.state).status.clone()?;
-        status.measure_step();
-        Some(status)
+    pub(crate) fn status(&self) -> Option<SetupStatus> {
+        let state = lock(&self.state);
+        let mut run = state.status.clone()?;
+        run.measure_step();
+
+        Some(SetupStatus {
+            run,
+            finished_before: state.finished_before,
+        })
     }
 }
 
 fn lock(state: &Mutex<State>) -> MutexGuard<'_, State> {
     state.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Creates the file that lets runs repeat after a restart of `jacktv`. A failure only goes to the log
+/// because the apps run without the file.
+fn create_finished_file(path: &Path) {
+    if let Err(error) = private_file::save_bytes(path, b"") {
+        eprintln!("can't write '{}': {error}", path.display());
+    }
+}
+
+/// Returns the time until the next run from the number of failed runs since the apps last ran.
+fn wait_before_run(failed_runs: usize) -> Duration {
+    WAITS[failed_runs.min(WAITS.len() - 1)]
 }
 
 pub(crate) struct Worker<S> {
@@ -104,33 +188,79 @@ impl<S: System> Worker<S> {
                 select! {
                     biased;
                     // drops the current run
-                    Ok(()) = runs.changed() => {}
-                    () = self.finish(run) => break,
+                    change = runs.changed() => {
+                        if change.is_err() {
+                            return;
+                        }
+                    }
+                    () = self.keep_running(run) => break,
                 }
             }
         }
     }
 
-    async fn finish(&self, run: u64) {
-        let failure = if let Err(failure) = self.test_vpn(run).await {
-            self.update(run, VpnStatus::fail_step);
-            // the apps of an earlier run stop with the VPN's unit unless its stop fails
-            if self.stop_unit(VPN_UNIT).await.is_err() {
-                self.stop_apps().await;
-            }
-            failure
-        } else if let Err(failure) = self.start_apps(run).await {
+    /// Sets up the apps and stops them when the VPN stops working. Repeats this after a failure if a
+    /// run with the current WireGuard file has finished before.
+    async fn keep_running(&self, run: u64) {
+        let mut failed_runs = 0;
+
+        loop {
+            let failure = if let Err(failure) = self.set_up(run).await {
+                failure
+            } else {
+                self.remember_finish(run);
+                failed_runs = 0;
+                let failure = self.watch_vpn(run).await;
+                self.stop_vpn(run).await;
+                failure
+            };
+
+            let status = lock(&self.state).status.clone();
+            let Some(status) = status else { return };
+            let report = report::write(&status, &failure, &self.settings, &self.system).await;
+            let next_try = lock(&self.state)
+                .finished_before
+                .then(|| Instant::now() + wait_before_run(failed_runs));
+            self.update(run, |status| status.fail(failure, report, next_try));
+
+            let Some(next_try) = next_try else { return };
+            sleep_until(next_try).await;
+            failed_runs += 1;
+            self.update(run, |status| *status = VpnStatus::new());
+        }
+    }
+
+    /// Tests the VPN and starts the apps. Stops what runs after a failure.
+    async fn set_up(&self, run: u64) -> Result<(), Failure> {
+        if let Err(failure) = self.test_vpn(run).await {
+            self.stop_vpn(run).await;
+            return Err(failure);
+        }
+
+        if let Err(failure) = self.start_apps(run).await {
             self.update(run, VpnStatus::fail_step);
             self.stop_apps().await;
-            failure
-        } else {
-            return;
-        };
+            return Err(failure);
+        }
 
-        let status = lock(&self.state).status.clone();
-        if let Some(status) = status {
-            let report = report::write(&status, &failure, &self.settings, &self.system).await;
-            self.update(run, |status| status.fail(failure, report));
+        Ok(())
+    }
+
+    /// Ends the current step as failed and stops the VPN and the apps.
+    async fn stop_vpn(&self, run: u64) {
+        self.update(run, VpnStatus::fail_step);
+        // the apps stop with the VPN's unit unless its stop fails
+        if self.stop_unit(VPN_UNIT).await.is_err() {
+            self.stop_apps().await;
+        }
+    }
+
+    fn remember_finish(&self, run: u64) {
+        let mut state = lock(&self.state);
+
+        if state.run == run {
+            state.finished_before = true;
+            create_finished_file(&state.finished_file);
         }
     }
 
@@ -157,4 +287,9 @@ impl<S: System> Worker<S> {
             change(status);
         }
     }
+}
+
+#[cfg(test)]
+mod tests {
+    mod wait;
 }
