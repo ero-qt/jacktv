@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onDestroy, tick } from 'svelte';
 
+  import Noise from './Noise.svelte';
   import type { RequestFailure } from './request';
   import { saveVpnFile, type SaveResult, type VpnKey } from './vpn';
 
@@ -104,7 +105,7 @@
 <label
   data-dragging={(dragging && !savingFile) || undefined}
   class={[
-    'relative mt-7 block rounded-field border-2 border-dashed border-line bg-field px-4 py-24 text-center font-semibold',
+    'relative isolate mt-7 block overflow-clip rounded-field border-2 border-dashed border-line bg-field px-4 py-24 text-center font-semibold',
     'has-disabled:border-solid not-has-disabled:cursor-pointer',
     'has-aria-invalid:border-bad data-dragging:border-solid data-dragging:border-ink',
   ]}
@@ -115,6 +116,7 @@
   {#if savingFile}
     <span class="truncate">{savingFile.name}</span>
     <span class="font-normal text-soft">Saving</span>
+    <Noise class="opacity-noise-box" />
   {:else}
     Drop or choose a WireGuard file
   {/if}

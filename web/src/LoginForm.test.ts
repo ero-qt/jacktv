@@ -37,6 +37,11 @@ async function showFilledForm() {
   return form;
 }
 
+function expectNoise(button: HTMLButtonElement, shown: boolean) {
+  expect(button.querySelector('canvas') !== null).toBe(shown);
+  expect(button.getAttribute('aria-busy')).toBe(String(shown));
+}
+
 function expectError(input: HTMLInputElement, text: string) {
   const error = screen.getByText(text);
 
@@ -57,10 +62,36 @@ describe('button not pressed', () => {
     expect(password.autocomplete).toBe('current-password');
     expect(password.type).toBe('password');
     expect(document.querySelectorAll('[aria-invalid], p').length).toBe(0);
+    expectNoise(button, false);
   });
 });
 
 describe('button pressed', () => {
+  test('login running: shows noise and keeps Log in', async () => {
+    const { button } = await showFilledForm();
+    fetch.mockReturnValueOnce(new Promise(() => {}));
+    await fireEvent.click(button);
+
+    expectNoise(button, true);
+    expect(button.textContent.trim()).toBe('Log in');
+  });
+
+  test.each([
+    ['right', () => Promise.resolve(new Response(null, { status: 204 }))],
+    ['wrong', () => Promise.resolve(new Response(null, { status: 401 }))],
+    ['server gone', () => Promise.reject(new TypeError('Failed to fetch'))],
+  ])('%s: removes noise', async (_, answer) => {
+    const { button } = await showFilledForm();
+    const { promise, resolve } = Promise.withResolvers<void>();
+    fetch.mockReturnValueOnce(promise.then(answer));
+    await fireEvent.click(button);
+    expectNoise(button, true);
+
+    resolve();
+
+    await waitFor(() => expectNoise(button, false));
+  });
+
   test('posts name and password', async () => {
     const { button } = await showFilledForm();
     const { promise, resolve } = Promise.withResolvers<Response>();

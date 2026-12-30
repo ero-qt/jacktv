@@ -53,7 +53,7 @@ async function expectError(input: HTMLInputElement, text: string) {
 
 describe('no file chosen', () => {
   test('shows box and hint', () => {
-    const { input } = showForm();
+    const { input, box } = showForm();
 
     expect(screen.getByRole('heading').textContent).toBe('Add your VPN');
     expect(screen.getByLabelText('Drop or choose a WireGuard file')).toBe(
@@ -66,6 +66,7 @@ describe('no file chosen', () => {
       'Create a separate file for this server at your VPN provider.',
     );
     expect(input.getAttribute('aria-describedby')).toBe(hint.id);
+    expect(box.querySelector('canvas')).toBeNull();
   });
 });
 
@@ -88,7 +89,7 @@ describe('file chosen', () => {
     ]);
   });
 
-  test('save running: shows file name and Saving', async () => {
+  test('save running: shows file name, Saving and noise', async () => {
     const { input, box } = showForm();
     fetch.mockReturnValue(new Promise(() => {}));
     await choose(input);
@@ -98,6 +99,7 @@ describe('file chosen', () => {
     expect(screen.getByText('Saving')).toBeTruthy();
     expect(screen.queryByText('Drop or choose a WireGuard file')).toBeNull();
     expect(input.disabled).toBe(true);
+    expect(box.querySelector('canvas')).toBeTruthy();
 
     await drop(box, [file]);
 
@@ -137,12 +139,13 @@ describe('file chosen', () => {
     await waitFor(() => expect(onsaved).toHaveBeenCalledOnce());
   });
 
-  test('too large: shows error', async () => {
-    const { input } = showForm();
+  test('too large: shows error without noise', async () => {
+    const { input, box } = showForm();
     answerWith(413);
     await choose(input);
 
     await expectError(input, 'The file is too large');
+    expect(box.querySelector('canvas')).toBeNull();
     expect(onfailed).not.toHaveBeenCalled();
   });
 

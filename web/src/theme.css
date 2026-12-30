@@ -33,6 +33,11 @@
   --color-bar-6: #c00000;
   --color-bar-7: #0000c0;
 
+  --opacity-noise-button: 41%;
+  --opacity-noise-box: 24%;
+  /* keeps the noise faint behind the text */
+  --mask-noise: radial-gradient(ellipse 34% 75%, rgb(0 0 0 / 0.2) 45%, #000);
+
   --radius-field: 10px;
   --spacing-strip: 8px;
   --container-view: 400px;

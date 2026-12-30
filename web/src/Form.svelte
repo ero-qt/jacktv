@@ -1,6 +1,7 @@
 <script lang="ts">
   import { tick } from 'svelte';
 
+  import Noise from './Noise.svelte';
   import type { AccountField } from './account';
 
   interface Props {
@@ -101,9 +102,13 @@
     </div>
   {/each}
   <button
-    class="w-full cursor-pointer rounded-field bg-main px-5 py-3.25 font-semibold text-on-main disabled:cursor-default disabled:opacity-35"
+    class="relative isolate w-full cursor-pointer overflow-clip rounded-field bg-main px-5 py-3.25 font-semibold text-on-main disabled:cursor-default"
     disabled={running}
+    aria-busy={running}
   >
     {button}
+    {#if running}
+      <Noise class="opacity-noise-button" />
+    {/if}
   </button>
 </form>
