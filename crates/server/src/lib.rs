@@ -22,7 +22,7 @@ use axum::{
     http::{HeaderValue, StatusCode, header},
     middleware::map_response,
     response::{self, IntoResponse, Response},
-    routing::{get, post},
+    routing::{get, post, put},
 };
 use axum_extra::extract::cookie::{Cookie, CookieJar, SameSite};
 use serde::Deserialize;
@@ -90,7 +90,7 @@ pub fn app(settings: Settings, system: impl System) -> Router {
         .route("/login", post(log_in))
         .route("/logout", post(log_out))
         .route("/me", get(show_account))
-        .route("/vpn/file", get(find_vpn_file).put(save_vpn_file))
+        .route("/vpn/file", put(save_vpn_file))
         .route("/vpn/status", get(show_vpn_status))
         .fallback(|| async { StatusCode::NOT_FOUND })
         .layer(map_response(forbid_caching))
@@ -218,22 +218,6 @@ async fn show_account(
     let (cookies, profile) = visit(&service, cookies).await?;
 
     Ok((cookies, Json(profile)))
-}
-
-async fn find_vpn_file(
-    State(service): State<Arc<Service>>,
-    cookies: CookieJar,
-) -> response::Result<(StatusCode, CookieJar)> {
-    let cookies = visit_as_admin(&service, cookies).await?;
-
-    let exists = run_blocking(move || Ok(service.vpn_file.exists()?)).await?;
-    let status = if exists {
-        StatusCode::NO_CONTENT
-    } else {
-        StatusCode::NOT_FOUND
-    };
-
-    Ok((status, cookies))
 }
 
 async fn save_vpn_file(

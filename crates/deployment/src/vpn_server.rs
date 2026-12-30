@@ -11,7 +11,7 @@ pub const CLIENT_TUNNEL_ADDRESS: &str = "10.64.0.2";
 const WHOAMI_PORT: u16 = 80;
 /// Source address of requests that go through the VPN to port `WHOAMI_PORT`, from a range for
 /// documentation (RFC 5737).
-pub(crate) const EXIT_ADDRESS: &str = "203.0.113.1";
+pub const EXIT_ADDRESS: &str = "203.0.113.1";
 const SERVER_TUNNEL_ADDRESS: &str = "10.64.0.1";
 
 static IMAGE: LazyLock<GenericImage> = LazyLock::new(|| build_image("vpn-server.Containerfile"));

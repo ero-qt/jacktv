@@ -1,16 +1,17 @@
 use std::time::Duration;
 
-use deployment::{Environment, Program, wait_until};
+use deployment::{EXIT_ADDRESS, Environment, Program, wait_until};
+use serde_json::Value;
 
 use super::IMAGE;
 
 const SERVER_NAME: &str = "vpn.example.com";
 
-fn wait_for_result(program: &Program) -> String {
-    let mut status = String::new();
+fn wait_for_result(program: &Program) -> Value {
+    let mut status = Value::Null;
     wait_until("the VPN test ends", Duration::from_secs(240), || {
-        status = program.vpn_status();
-        !status.contains("connecting") && !status.contains("testing")
+        status = serde_json::from_str(&program.vpn_status()).unwrap();
+        status["status"] != "running"
     });
 
     status
@@ -42,7 +43,10 @@ mod vpn_file {
         for _ in 0..2 {
             program.save_vpn_file(&file.replace(address, SERVER_NAME));
 
-            assert_eq!(wait_for_result(&program), r#"{"status":"connected"}"#);
+            let status = wait_for_result(&program);
+            assert_eq!(status["status"], "connected");
+            assert_eq!(status["server"], SERVER_NAME);
+            assert_eq!(status["vpn_address"], EXIT_ADDRESS);
         }
         assert_eq!(environment.unit_state("jacktv-vpn"), "active");
         assert_eq!(environment.unit_state("jacktv-jackett"), "inactive");
@@ -67,10 +71,8 @@ mod broken_vpn_env {
 
         program.save_vpn_file(&file);
 
-        assert_eq!(
-            wait_for_result(&program),
-            r#"{"status":"failed","reason":"internal"}"#
-        );
+        let status = wait_for_result(&program);
+        assert_eq!(status["reason"], "internal");
         let mut log = String::new();
         wait_until("jacktv logs the error", Duration::from_secs(10), || {
             log = environment.program_log();

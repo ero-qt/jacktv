@@ -2,54 +2,60 @@
   import { onDestroy, onMount, tick } from 'svelte';
 
   import Noise from './Noise.svelte';
+  import VpnSteps from './VpnSteps.svelte';
   import type { RequestFailure } from './request';
   import {
     failureText,
     readVpnStatus,
     saveVpnFile,
     type SaveResult,
+    stepTitle,
     type StatusResult,
-    type VpnFailure,
     type VpnKey,
-    type VpnStep,
+    type VpnStatus,
   } from './vpn';
 
   interface Props {
-    /** Step or failure of the VPN test, `undefined` before a file is saved. */
-    status?: VpnStep | VpnFailure;
-    onconnected: () => void;
+    /** Status of the VPN test, `undefined` before a file is saved. */
+    status?: VpnStatus;
     onloggedout: () => void;
     onfailed: (failure: RequestFailure) => void;
   }
 
-  let {
-    status = $bindable(),
-    onconnected,
-    onloggedout,
-    onfailed,
-  }: Props = $props();
+  let { status = $bindable(), onloggedout, onfailed }: Props = $props();
 
-  const pollMilliseconds = 1000;
-  const stepTexts = { connecting: 'Connecting', testing: 'Testing' };
+  // often enough to show most actions of the test
+  const pollMilliseconds = 250;
+  // name of the saved file on the server
+  const savedName = 'wg0.conf';
 
-  let input: HTMLInputElement;
+  let input = $state<HTMLInputElement>();
   let file = $state<File>();
   let fileError = $state<string>();
   let missing = $state<VpnKey[]>([]);
   let dragging = $state(false);
 
-  const step = $derived(
-    typeof status === 'string' ? stepTexts[status] : file && 'Saving',
+  const saving = $derived(file !== undefined && !status);
+  const showsSteps = $derived(
+    status !== undefined && status.status !== 'failed',
   );
-  const error = $derived(
-    fileError ?? (typeof status === 'object' ? failureText(status) : undefined),
+  const title = $derived(
+    status?.status === 'connected' ? 'VPN connected' : 'Add your VPN',
   );
+  const error = $derived(fileError ?? (status && failureText(status)));
+  const announcement = $derived.by(() => {
+    if (status?.status === 'connected') {
+      return title;
+    }
+    const step = status?.steps.find(({ state }) => state === 'running');
+    return step && stepTitle(step);
+  });
 
   // ignores answers after a logout because they would replace the login form
   let destroyed = false;
   let pollTimer: number | undefined;
   onMount(() => {
-    if (step) {
+    if (status?.status === 'running') {
       pollLater();
     }
   });
@@ -59,9 +65,9 @@
   });
 
   function choose() {
-    const files = Array.from(input.files ?? []);
+    const files = Array.from(input!.files ?? []);
     // lets people choose the same file again because browsers only report a changed value
-    input.value = '';
+    input!.value = '';
     save(files);
   }
 
@@ -71,7 +77,7 @@
   }
 
   async function save(files: File[]) {
-    if (step || files.length === 0) {
+    if (saving || files.length === 0) {
       return;
     }
     if (files.length > 1) {
@@ -109,8 +115,7 @@
       return;
     }
     if (result === 'saved') {
-      status = 'connecting';
-      pollLater();
+      await poll();
     } else if (result === 'logged_out') {
       onloggedout();
     } else if (result === 'too_large') {
@@ -138,19 +143,18 @@
     if (destroyed) {
       return;
     }
-    if (result === 'connected') {
-      onconnected();
-    } else if (result === 'logged_out') {
+    if (result === 'logged_out') {
       onloggedout();
     } else if (result === 'not_saved') {
       status = undefined;
       await enableInput();
-    } else if (typeof result === 'object') {
-      status = result;
-      await enableInput();
     } else {
       status = result;
-      pollLater();
+      if (result.status === 'running') {
+        pollLater();
+      } else if (result.status === 'failed') {
+        await enableInput();
+      }
     }
   }
 
@@ -174,40 +178,49 @@
   ondrop={(event) => event.preventDefault()}
 />
 
-<h1 class="font-title text-title text-balance">Add your VPN</h1>
-<p id="file-hint" class="mt-3 text-note text-soft">
-  Create a separate file for this server at your VPN provider.
-</p>
-<label
-  data-dragging={(dragging && !step) || undefined}
-  class={[
-    'relative isolate mt-7 block overflow-clip rounded-field border-2 border-dashed border-line bg-field px-4 py-24 text-center font-semibold',
-    'has-disabled:border-solid not-has-disabled:cursor-pointer',
-    'has-aria-invalid:border-bad data-dragging:border-solid data-dragging:border-ink',
-  ]}
-  ondragover={() => (dragging = true)}
-  ondragleave={() => (dragging = false)}
-  ondrop={drop}
->
-  {#if step}
-    {#if file}
-      <span class="truncate">{file.name}</span>
-    {/if}
-    <span class="font-normal text-soft">{step}</span>
-    <Noise class="opacity-noise-box" />
-  {:else}
-    Drop or choose a WireGuard file
+<h1 class="font-title text-title text-balance">{title}</h1>
+<p role="status" class="sr-only">{announcement}</p>
+<div class="relative mt-3 text-note text-soft">
+  <!-- keeps its space while the file name covers it -->
+  <p id="file-hint" class={[showsSteps && 'invisible']}>
+    Create a separate file for this server at your VPN provider.
+  </p>
+  {#if showsSteps}
+    <p class="absolute inset-x-0 top-0 truncate">{file?.name ?? savedName}</p>
   {/if}
-  <input
-    bind:this={input}
-    type="file"
-    class="sr-only"
-    disabled={step !== undefined}
-    aria-invalid={error ? 'true' : undefined}
-    aria-describedby={error ? 'file-hint file-error' : 'file-hint'}
-    onchange={choose}
-  />
-</label>
+</div>
+{#if status && showsSteps}
+  <VpnSteps {status} />
+{:else}
+  <label
+    data-dragging={(dragging && !saving) || undefined}
+    class={[
+      'relative isolate mt-7 block overflow-clip rounded-field border-2 border-dashed border-line bg-field px-4 py-24 text-center font-semibold',
+      'has-disabled:border-solid not-has-disabled:cursor-pointer',
+      'has-aria-invalid:border-bad data-dragging:border-solid data-dragging:border-ink',
+    ]}
+    ondragover={() => (dragging = !saving)}
+    ondragleave={() => (dragging = false)}
+    ondrop={drop}
+  >
+    {#if saving}
+      <span class="truncate">{file?.name}</span>
+      <span class="font-normal text-soft">Saving</span>
+      <Noise class="mask-(image:--mask-noise) opacity-noise-box" />
+    {:else}
+      Drop or choose a WireGuard file
+    {/if}
+    <input
+      bind:this={input}
+      type="file"
+      class="sr-only"
+      disabled={saving}
+      aria-invalid={error ? 'true' : undefined}
+      aria-describedby={error ? 'file-hint file-error' : 'file-hint'}
+      onchange={choose}
+    />
+  </label>
+{/if}
 {#if error}
   <div id="file-error" class="mt-3 text-note text-bad">
     <p class="wrap-anywhere">{error}</p>

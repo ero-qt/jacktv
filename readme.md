@@ -139,9 +139,8 @@ Open `http://127.0.0.1:8080` without a code to log in again. The setup page show
 | `POST /api/login` | `name`, `password` | 204 with a session cookie or 401 after 1 second for a wrong name or password |
 | `POST /api/logout` | | 204, also without a session |
 | `GET /api/me` | | 200 with `name` and `admin` of the logged-in account or 401 without a session |
-| `GET /api/vpn/file` | | 204 if the WireGuard file exists, 404 if it doesn't, 401 without a session or 403 for an account that isn't an admin |
 | `PUT /api/vpn/file` | WireGuard file | 204 for a saved file, 401 without a session, 403 for an account that isn't an admin, 413 for too large a file or 422 with the missing keys in `missing` |
-| `GET /api/vpn/status` | | 200 with `status` of the VPN test, 404 before the first test, 401 without a session or 403 for an account that isn't an admin |
+| `GET /api/vpn/status` | | 200 with the [status](#vpn-test) of the VPN test, 404 before the first test, 401 without a session or 403 for an account that isn't an admin |
 
 The `POST` bodies are JSON. If a value in the body is missing or isn't text, the address returns status 422 without a body. The `/api` addresses return status 500 when `jacktv` can't read or write its files.
 
@@ -149,20 +148,41 @@ The `POST` bodies are JSON. If a value in the body is missing or isn't text, the
 
 `jacktv` tests the VPN each time an admin saves a WireGuard file. It also tests the VPN when it starts if there is a file already. The test stops and starts `jacktv-vpn`, which stops the apps too. The apps stay off until you start them.
 
-1. The VPN connects.
-2. `http://<JACKTV_PUBLIC_IP>/whoami` returns a public address through the VPN that isn't `JACKTV_PUBLIC_IP`.
-3. The same request fails while the tunnel is stopped.
-4. The request works again after the tunnel starts.
+1. Start Gluetun: `jacktv` looks up the VPN server if `Endpoint` has a name, then it stops and starts `jacktv-vpn` and the VPN connects.
+2. Check address: `http://<JACKTV_PUBLIC_IP>/whoami` returns a public address through the VPN that isn't `JACKTV_PUBLIC_IP`.
+3. Check kill switch: the same request fails while the tunnel is stopped and works again after the tunnel starts.
+
+The setup page shows the current action, the result and the time of each step.
 
 `/whoami` has to return the IPv4 address that a request came from, as plain text without a line break. `jacktv` doesn't serve this address. If a step fails, `jacktv` stops `jacktv-vpn` and shows the reason on the setup page.
 
-`status` is `connecting`, `testing`, `connected` or `failed`. A failed test also has a `reason`:
+`GET /api/vpn/status` returns this JSON:
+
+| Name | Value |
+|---|---|
+| `status` | `running`, `connected` or `failed`, a failed test is `running` until `jacktv-vpn` has stopped |
+| `reason` | why the test failed, only for `failed` |
+| `server` | name or address of the VPN server |
+| `public_ip` | `JACKTV_PUBLIC_IP` |
+| `vpn_address` | address that `/whoami` returned through the VPN |
+| `steps` | `start_gluetun`, `check_address` and `check_kill_switch` in this order |
+
+`server`, `public_ip` and `vpn_address` are `null` until the test gets to them. Each step has these values:
+
+| Name | Value |
+|---|---|
+| `name` | name of the step |
+| `state` | `waiting`, `running`, `done` or `failed` |
+| `action` | current or failed action: `look_up_server`, `stop_unit`, `start_unit`, `request_through_vpn`, `stop_tunnel`, `request_without_tunnel`, `start_tunnel` or `null` |
+| `milliseconds` | time that the step has taken |
+
+A failed test has one of these reasons:
 
 | `reason` | Description |
 |---|---|
-| `no_connection` | the VPN didn't start or `/whoami` didn't return an address |
+| `no_connection` | the VPN or its tunnel didn't start or stop, or `/whoami` didn't return an address |
 | `address_not_hidden` | `/whoami` returned `JACKTV_PUBLIC_IP` or a private address |
-| `traffic_without_vpn` | `/whoami` returned an address while the tunnel was stopped |
+| `kill_switch_failed` | the request to `/whoami` got through while the tunnel was stopped |
 | `server_not_found` | `jacktv` didn't find an IPv4 address for the name in `server` |
 | `no_public_ip` | `JACKTV_PUBLIC_IP` isn't an IPv4 address |
 | `internal` | `jacktv` couldn't read or write its files or find the API key in `vpn.env` |

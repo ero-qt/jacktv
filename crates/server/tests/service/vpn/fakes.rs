@@ -3,6 +3,7 @@ use std::{
     net::{IpAddr, Ipv4Addr, SocketAddr},
     path::Path,
     sync::{Arc, Mutex, MutexGuard},
+    time::Duration,
 };
 
 use axum::{
@@ -16,6 +17,7 @@ use tokio::{
     io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
     net::{TcpListener, TcpStream},
     sync::Semaphore,
+    time::sleep,
 };
 
 pub(super) const CONTROL_KEY: &str = "control-key";
@@ -31,13 +33,16 @@ pub(super) struct Behavior {
     pub(super) lookup: fn() -> io::Result<Vec<IpAddr>>,
     /// Status and body that the control server returns for `GET /v1/vpn/status`.
     pub(super) vpn_status: (u16, &'static str),
-    /// Status that the control server returns for `PUT /v1/vpn/status`.
-    pub(super) vpn_change: u16,
-    /// Responses of the proxy before the cut, during the cut and after it. The proxy doesn't
-    /// respond for `None`.
-    pub(super) before_cut: Option<String>,
-    pub(super) during_cut: Option<String>,
-    pub(super) after_cut: Option<String>,
+    /// Statuses that the control server returns for `PUT /v1/vpn/status`.
+    pub(super) tunnel_stop: u16,
+    pub(super) tunnel_start: u16,
+    /// Time that each lookup, `systemctl` call, tunnel change and response of the proxy takes.
+    pub(super) delay: Duration,
+    /// Responses of the proxy before the tunnel stops, while it's stopped and after it starts
+    /// again. The proxy doesn't respond for `None`.
+    pub(super) before_stop: Option<String>,
+    pub(super) without_tunnel: Option<String>,
+    pub(super) after_restart: Option<String>,
 }
 
 impl Default for Behavior {
@@ -52,10 +57,12 @@ impl Default for Behavior {
                 ])
             },
             vpn_status: (200, r#"{"status":"running"}"#),
-            vpn_change: 200,
-            before_cut: Some(ok(VPN_ADDRESS)),
-            during_cut: Some(response(500, PROXY_ERROR)),
-            after_cut: Some(ok(VPN_ADDRESS)),
+            tunnel_stop: 200,
+            tunnel_start: 200,
+            delay: Duration::ZERO,
+            before_stop: Some(ok(VPN_ADDRESS)),
+            without_tunnel: Some(response(500, PROXY_ERROR)),
+            after_restart: Some(ok(VPN_ADDRESS)),
         }
     }
 }
@@ -74,8 +81,8 @@ pub(super) fn response(status: u16, body: &str) -> String {
 #[derive(Clone, Copy, PartialEq)]
 enum Tunnel {
     Fresh,
-    Cut,
-    Restored,
+    Stopped,
+    StartedAgain,
 }
 
 /// Imitates the VPN's unit, Gluetun's control server and Gluetun's proxy.
@@ -153,10 +160,11 @@ impl FakeVpn {
 
         let tunnel = *self.tunnel.lock().unwrap();
         let answer = match tunnel {
-            Tunnel::Fresh => &self.behavior.before_cut,
-            Tunnel::Cut => &self.behavior.during_cut,
-            Tunnel::Restored => &self.behavior.after_cut,
+            Tunnel::Fresh => &self.behavior.before_stop,
+            Tunnel::Stopped => &self.behavior.without_tunnel,
+            Tunnel::StartedAgain => &self.behavior.after_restart,
         };
+        sleep(self.behavior.delay).await;
         match answer {
             // ignores a failure because the client may stop reading
             Some(answer) => drop(connection.write_all(answer.as_bytes()).await),
@@ -183,14 +191,18 @@ async fn change_status(
         return (StatusCode::UNAUTHORIZED, "");
     }
 
-    *vpn.tunnel.lock().unwrap() = match body.as_str() {
-        r#"{"status":"stopped"}"# => Tunnel::Cut,
-        r#"{"status":"running"}"# => Tunnel::Restored,
+    let (tunnel, status) = match body.as_str() {
+        r#"{"status":"stopped"}"# => (Tunnel::Stopped, vpn.behavior.tunnel_stop),
+        r#"{"status":"running"}"# => (Tunnel::StartedAgain, vpn.behavior.tunnel_start),
         _ => return (StatusCode::BAD_REQUEST, ""),
     };
+    *vpn.tunnel.lock().unwrap() = tunnel;
     vpn.calls().push(format!("PUT {body}"));
-    let status = StatusCode::from_u16(vpn.behavior.vpn_change).unwrap();
-    (status, r#"{"outcome":"done"}"#)
+    sleep(vpn.behavior.delay).await;
+    (
+        StatusCode::from_u16(status).unwrap(),
+        r#"{"outcome":"done"}"#,
+    )
 }
 
 fn has_key(headers: &HeaderMap) -> bool {
@@ -202,6 +214,7 @@ fn has_key(headers: &HeaderMap) -> bool {
 impl System for FakeVpn {
     async fn systemctl(&self, verb: &'static str, unit: &'static str) -> io::Result<bool> {
         self.calls().push(format!("{verb} {unit}"));
+        sleep(self.behavior.delay).await;
         if verb == "stop" {
             return (self.behavior.stop)();
         }
@@ -213,6 +226,7 @@ impl System for FakeVpn {
 
     async fn find_addresses(&self, host: &str) -> io::Result<Vec<IpAddr>> {
         self.calls().push(format!("lookup {host}"));
+        sleep(self.behavior.delay).await;
         (self.behavior.lookup)()
     }
 }

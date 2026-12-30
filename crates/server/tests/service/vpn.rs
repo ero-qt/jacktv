@@ -13,7 +13,7 @@ use std::{
 
 use axum::{
     body::{Body, Bytes, HttpBody},
-    http::{Method, Request, StatusCode, header},
+    http::{Request, StatusCode, header},
 };
 use hyper::body::Frame;
 use server::VPN_FILE;
@@ -52,21 +52,19 @@ impl Server {
     }
 
     pub(crate) async fn save_vpn_file(&self, token: &str, file: impl Into<Body>) -> Answer {
-        self.send_vpn_request(Method::PUT, token, file.into()).await
-    }
-
-    pub(crate) async fn find_vpn_file(&self, token: &str) -> Answer {
-        self.send_vpn_request(Method::GET, token, Body::empty())
-            .await
-    }
-
-    async fn send_vpn_request(&self, method: Method, token: &str, body: Body) -> Answer {
-        let request = Request::builder()
-            .method(method)
-            .uri("/api/vpn/file")
+        let request = Request::put("/api/vpn/file")
             .header(header::CONTENT_TYPE, "text/plain")
             .header(header::COOKIE, format!("{SESSION_COOKIE}={token}"))
-            .body(body)
+            .body(file.into())
+            .unwrap();
+
+        send(self.app.clone(), request).await
+    }
+
+    pub(crate) async fn show_vpn_status(&self, token: &str) -> Answer {
+        let request = Request::get("/api/vpn/status")
+            .header(header::COOKIE, format!("{SESSION_COOKIE}={token}"))
+            .body(Body::empty())
             .unwrap();
 
         send(self.app.clone(), request).await
@@ -113,22 +111,6 @@ mod admin {
     }
 
     #[tokio::test]
-    async fn finds_saved_file() {
-        let (server, tokens) = Server::with_admin_and_friend().await;
-
-        let before = server.find_vpn_file(&tokens.admin).await;
-        server.save_vpn_file(&tokens.admin, FILE).await;
-        let after = server.find_vpn_file(&tokens.admin).await;
-
-        assert_eq!(before.status, StatusCode::NOT_FOUND);
-        assert_eq!(after.status, StatusCode::NO_CONTENT);
-        for answer in [before, after] {
-            assert_eq!(answer.body, "");
-            assert_eq!(answer.headers[header::CACHE_CONTROL], "no-store");
-        }
-    }
-
-    #[tokio::test]
     async fn replaces_file() {
         let (server, tokens) = Server::with_admin_and_friend().await;
         let new_file = FILE.replace("10.0.0.2", "10.0.0.3");
@@ -153,7 +135,6 @@ mod friend {
         for answer in [
             server.save_vpn_file(&tokens.friend, FILE).await,
             server.save_vpn_file(&tokens.friend, "").await,
-            server.find_vpn_file(&tokens.friend).await,
         ] {
             assert_eq!(answer.status, StatusCode::FORBIDDEN);
             assert_eq!(answer.body, "");
@@ -169,17 +150,13 @@ mod no_cookie {
     async fn returns_401() {
         let (server, _) = Server::with_admin_and_friend().await;
 
-        for method in [Method::PUT, Method::GET] {
-            let request = Request::builder()
-                .method(method)
-                .uri("/api/vpn/file")
-                .body(Body::from(FILE))
-                .unwrap();
-            let answer = send(server.app.clone(), request).await;
+        let request = Request::put("/api/vpn/file")
+            .body(Body::from(FILE))
+            .unwrap();
+        let answer = send(server.app.clone(), request).await;
 
-            assert_eq!(answer.status, StatusCode::UNAUTHORIZED);
-            assert_eq!(answer.body, "");
-        }
+        assert_eq!(answer.status, StatusCode::UNAUTHORIZED);
+        assert_eq!(answer.body, "");
         assert!(!server.vpn_dir().exists());
     }
 }
@@ -289,12 +266,11 @@ mod private_key {
         let incomplete = FILE.replace("Endpoint", "Other");
 
         let saved = server.save_vpn_file(&tokens.admin, FILE).await;
-        let found = server.find_vpn_file(&tokens.admin).await;
         let missing = server.save_vpn_file(&tokens.admin, incomplete).await;
         fs::create_dir(server.temporary_vpn_file()).unwrap();
         let failed = server.save_vpn_file(&tokens.admin, FILE).await;
 
-        for (answer, status) in [(saved, 204), (found, 204), (missing, 422), (failed, 500)] {
+        for (answer, status) in [(saved, 204), (missing, 422), (failed, 500)] {
             assert_eq!(answer.status, status);
             assert!(!answer.body.contains("private+key"));
             assert!(!format!("{:?}", answer.headers).contains("private+key"));
@@ -328,13 +304,10 @@ mod blocked_folder {
         let (server, tokens) = Server::with_admin_and_friend().await;
         fs::write(server.vpn_dir(), "").unwrap();
 
-        for answer in [
-            server.save_vpn_file(&tokens.admin, FILE).await,
-            server.find_vpn_file(&tokens.admin).await,
-        ] {
-            assert_eq!(answer.status, StatusCode::INTERNAL_SERVER_ERROR);
-            assert_eq!(answer.body, "");
-        }
+        let answer = server.save_vpn_file(&tokens.admin, FILE).await;
+
+        assert_eq!(answer.status, StatusCode::INTERNAL_SERVER_ERROR);
+        assert_eq!(answer.body, "");
     }
 }
 

@@ -1,7 +1,6 @@
 <script lang="ts">
-  let { finished }: { finished: number } = $props();
+  let { successes }: { successes: number } = $props();
 
-  const steps = 4;
   const colors = [
     'bg-bar-1',
     'bg-bar-2',
@@ -12,19 +11,18 @@
     'bg-bar-7',
   ];
 
-  const lit = $derived(Math.floor((colors.length * finished) / steps));
   let litBefore = 0;
   const bars = $derived(
     colors.map((color, index) => ({
       color,
-      lit: index < lit,
+      lit: index < successes,
       order: index - litBefore,
     })),
   );
 
   // runs after the bars are drawn, so they still use the old count for their delay
   $effect(() => {
-    litBefore = lit;
+    litBefore = successes;
   });
 </script>
 

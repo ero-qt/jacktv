@@ -2,10 +2,10 @@ import { fireEvent, render, screen, waitFor } from '@testing-library/svelte';
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 
 import VpnForm from './VpnForm.svelte';
-import type { VpnFailure, VpnStep } from './vpn';
+import { connectedStatus, failedStatus, runningStatus } from './testVpnStatus';
+import type { VpnStatus } from './vpn';
 
 const fetch = vi.fn<typeof globalThis.fetch>();
-const onconnected = vi.fn();
 const onloggedout = vi.fn();
 const onfailed = vi.fn();
 
@@ -19,6 +19,15 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
+const starting = runningStatus('start_gluetun', 'start_unit');
+const startText = 'systemctl start jacktv-vpn';
+const startFailed = failedStatus(
+  'start_gluetun',
+  'start_unit',
+  'no_connection',
+);
+const startFailedText = 'Gluetun: systemctl start jacktv-vpn failed';
+
 const file = new File(['\ufeff[Interface]\r\n'], 'wg.conf');
 
 function answerWith(status: number, body: object | null = null) {
@@ -27,16 +36,16 @@ function answerWith(status: number, body: object | null = null) {
   );
 }
 
-function showForm(status?: VpnStep | VpnFailure) {
+function showForm(status?: VpnStatus) {
   const { unmount } = render(VpnForm, {
     status,
-    onconnected,
     onloggedout,
     onfailed,
   });
+  // the box doesn't have an input while the VPN test runs
   const input = document.querySelector<HTMLInputElement>('input')!;
 
-  return { input, box: input.closest('label')!, unmount };
+  return { input, box: input?.closest('label')!, unmount };
 }
 
 function choose(input: HTMLInputElement, chosen = file) {
@@ -81,9 +90,10 @@ describe('file chosen', () => {
   test('puts unchanged bytes to /api/vpn/file', async () => {
     const { input } = showForm();
     answerWith(204);
+    answerWith(200, starting);
     await choose(input);
 
-    await screen.findByText('Connecting');
+    await screen.findByText(startText);
     expect(fetch.mock.calls).toEqual([
       [
         '/api/vpn/file',
@@ -93,6 +103,7 @@ describe('file chosen', () => {
           body: await file.arrayBuffer(),
         },
       ],
+      ['/api/vpn/status', { method: 'GET' }],
     ]);
   });
 
@@ -124,7 +135,7 @@ describe('file chosen', () => {
     await expectError(input, 'Missing in the file:');
     const items = screen.getAllByRole('listitem');
     expect(items.map((item) => item.textContent)).toEqual(missing);
-    expect(screen.queryByText('Connecting')).toBeNull();
+    expect(fetch).toHaveBeenCalledOnce();
   });
 
   test('same file after an error: puts it again', async () => {
@@ -142,8 +153,9 @@ describe('file chosen', () => {
     await choose(input);
 
     expect(screen.queryByText('Missing in the file:')).toBeNull();
+    answerWith(200, starting);
     resolve(new Response(null, { status: 204 }));
-    await screen.findByText('Connecting');
+    await screen.findByText(startText);
   });
 
   test('too large: shows error without noise', async () => {
@@ -220,7 +232,7 @@ describe('file chosen', () => {
       resolve(new Response(null, { status }));
       await new Promise((done) => setTimeout(done));
 
-      for (const report of [onconnected, onloggedout, onfailed]) {
+      for (const report of [onloggedout, onfailed]) {
         expect(report).not.toHaveBeenCalled();
       }
     },
@@ -240,6 +252,7 @@ describe('file still being read', () => {
     const { input, box } = showForm();
     const { slow, finish } = slowFile();
     answerWith(204);
+    answerWith(200, starting);
     const chosen = choose(input, slow);
     const dropped = drop(box, [file]);
     const droppedTwo = drop(box, [file, file]);
@@ -247,9 +260,9 @@ describe('file still being read', () => {
 
     expect(screen.getByText('slow.conf')).toBeTruthy();
     finish();
-    await screen.findByText('Connecting');
-    expect(fetch).toHaveBeenCalledOnce();
-    expect(fetch.mock.lastCall?.[1]?.body).toHaveProperty('byteLength', 1);
+    await screen.findByText(startText);
+    expect(fetch).toHaveBeenCalledTimes(2);
+    expect(fetch.mock.calls[0][1]?.body).toHaveProperty('byteLength', 1);
   });
 
   test('form gone: puts nothing', async () => {
@@ -270,10 +283,11 @@ describe('file dropped', () => {
   test('on box: puts it', async () => {
     const { box } = showForm();
     answerWith(204);
+    answerWith(200, starting);
     await drop(box, [file]);
 
-    await screen.findByText('Connecting');
-    expect(fetch).toHaveBeenCalledOnce();
+    await screen.findByText(startText);
+    expect(fetch).toHaveBeenCalledTimes(2);
   });
 
   test('2 files: shows Drop 1 file', async () => {
@@ -337,100 +351,192 @@ describe('file dragged', () => {
 });
 
 describe('test running', () => {
-  function expectStep(box: Element, step: string) {
-    expect(box.textContent.replace(/\s+/g, ' ').trim()).toBe(step);
-    expect(box.querySelector('canvas')).toBeTruthy();
-    expect(box.querySelector('input')?.disabled).toBe(true);
-    expect(screen.queryByRole('button')).toBeNull();
-    expect(screen.getByRole('heading').textContent).toBe('Add your VPN');
+  function rows() {
+    return screen
+      .getAllByRole('listitem')
+      .map((row) => row.textContent.replace(/\s+/g, ' ').trim());
   }
 
   async function nextAnswer(status: number, body: object | null = null) {
     answerWith(status, body);
-    await vi.advanceTimersByTimeAsync(1000);
+    await vi.advanceTimersByTimeAsync(250);
   }
 
   beforeEach(() => {
     vi.useFakeTimers();
   });
 
-  test('after save: shows file name and each step', async () => {
-    const { input, box } = showForm();
+  test('shows all rows with noise', () => {
+    showForm(starting);
+
+    expect(rows()).toEqual([
+      'Start Gluetun 0.0 s systemctl start jacktv-vpn',
+      'Check address',
+      'Check kill switch',
+    ]);
+    expect(document.querySelectorAll('li canvas').length).toBe(3);
+    expect(document.querySelector('input')).toBeNull();
+    expect(screen.getByRole('heading').textContent).toBe('Add your VPN');
+  });
+
+  test('step done: shows result and clears noise of its row', () => {
+    showForm(runningStatus('check_address', 'request_through_vpn', 960));
+
+    expect(rows()).toEqual([
+      'Start Gluetun 1.2 s connected to nl1.example.com',
+      'Check address 1.0 s GET 203.0.113.5/whoami through the VPN',
+      'Check kill switch',
+    ]);
+    const noise = document.querySelectorAll('li canvas');
+    expect(
+      Array.from(noise, (canvas) => canvas.classList.contains('opacity-0')),
+    ).toEqual([true, false, false]);
+  });
+
+  test.each([
+    ['start_gluetun', 'look_up_server', 'look up nl1.example.com'],
+    ['start_gluetun', 'stop_unit', 'systemctl stop jacktv-vpn'],
+    ['start_gluetun', 'start_unit', 'systemctl start jacktv-vpn'],
+    [
+      'check_address',
+      'request_through_vpn',
+      'GET 203.0.113.5/whoami through the VPN',
+    ],
+    ['check_kill_switch', 'stop_tunnel', 'stop tunnel'],
+    [
+      'check_kill_switch',
+      'request_without_tunnel',
+      'GET 203.0.113.5/whoami without the tunnel',
+    ],
+    ['check_kill_switch', 'start_tunnel', 'start tunnel'],
+    [
+      'check_kill_switch',
+      'request_through_vpn',
+      'GET 203.0.113.5/whoami through the VPN',
+    ],
+  ] as const)('%s with %s: shows it', async (step, action, text) => {
+    showForm(starting);
+    await nextAnswer(200, runningStatus(step, action));
+
+    expect(screen.getByText(text)).toBeTruthy();
+  });
+
+  test('step failed: shows rows until the test ends', async () => {
+    showForm({ ...startFailed, status: 'running', reason: undefined });
+
+    expect(rows()[0]).toBe('Start Gluetun 0.5 s systemctl start jacktv-vpn');
+    expect(document.querySelector('input')).toBeNull();
+
+    answerWith(200, startFailed);
+    await vi.advanceTimersByTimeAsync(250);
+    expect(screen.getByText(startFailedText)).toBeTruthy();
+    expect(document.querySelector('input')).toBeTruthy();
+  });
+
+  test('polls 4 times per second: counts time', async () => {
+    showForm(starting);
+    for (const [milliseconds, text] of [
+      [250, '0.3 s'],
+      [1500, '1.5 s'],
+      [72040, '72.0 s'],
+    ] as const) {
+      await nextAnswer(
+        200,
+        runningStatus('start_gluetun', 'start_unit', milliseconds),
+      );
+
+      expect(screen.getByText(text)).toBeTruthy();
+    }
+    expect(fetch).toHaveBeenCalledTimes(3);
+    expect(fetch.mock.lastCall).toEqual(['/api/vpn/status', { method: 'GET' }]);
+  });
+
+  test('announces steps without their time', async () => {
+    showForm(starting);
+    const announcement = screen.getByRole('status');
+    expect(announcement.textContent).toBe('Start Gluetun');
+
+    await nextAnswer(200, runningStatus('start_gluetun', 'start_unit', 900));
+    expect(announcement.textContent).toBe('Start Gluetun');
+
+    await nextAnswer(200, runningStatus('check_kill_switch', 'stop_tunnel'));
+    expect(announcement.textContent).toBe('Check kill switch');
+
+    await nextAnswer(200, connectedStatus);
+    expect(announcement.textContent).toBe('VPN connected');
+  });
+
+  test('after save: shows file name instead of hint', async () => {
+    const { input } = showForm();
     answerWith(204);
+    answerWith(200, starting);
     await choose(input);
     await vi.advanceTimersByTimeAsync(10);
-    expectStep(box, 'wg.conf Connecting');
 
-    await nextAnswer(200, { status: 'connecting' });
-    expectStep(box, 'wg.conf Connecting');
-
-    await nextAnswer(200, { status: 'testing' });
-    expectStep(box, 'wg.conf Testing');
-    expect(fetch.mock.lastCall).toEqual(['/api/vpn/status', { method: 'GET' }]);
-    expect(fetch).toHaveBeenCalledTimes(3);
+    expect(screen.getByText('wg.conf')).toBeTruthy();
+    // keeps the space of the hint
+    expect(document.querySelector('#file-hint')?.className).toContain(
+      'invisible',
+    );
   });
 
-  test('after reload: shows step without file name', () => {
-    expectStep(showForm('testing').box, 'Testing');
-  });
+  test('after reload: shows wg0.conf', () => {
+    showForm(starting);
 
-  test('goes back to an earlier step: shows it', async () => {
-    const { box } = showForm('testing');
-    await nextAnswer(200, { status: 'connecting' });
-    expectStep(box, 'Connecting');
-
-    await nextAnswer(200, { status: 'testing' });
-    expectStep(box, 'Testing');
+    expect(screen.getByText('wg0.conf')).toBeTruthy();
   });
 
   test('file dropped: changes nothing', async () => {
-    const { box } = showForm('connecting');
-    await fireEvent.dragOver(box);
-    expect(box.hasAttribute('data-dragging')).toBe(false);
-    await drop(box, [file]);
-    await drop(box, [file, file]);
-    expectStep(box, 'Connecting');
-    expect(fetch).not.toHaveBeenCalled();
+    showForm(starting);
+    const list = screen.getByRole('list');
+    await fireEvent.dragOver(list);
+    await drop(list, [file]);
 
-    await nextAnswer(200, { status: 'failed', reason: 'no_connection' });
-    expect(box.hasAttribute('data-dragging')).toBe(false);
+    expect(rows().length).toBe(3);
+    expect(fetch).not.toHaveBeenCalled();
   });
 
   test('fails twice: replaces reason', async () => {
-    const { input, box } = showForm('testing');
-    await nextAnswer(200, { status: 'failed', reason: 'no_connection' });
+    showForm(starting);
+    await nextAnswer(200, startFailed);
     answerWith(204);
-    await choose(input);
+    answerWith(200, starting);
+    await choose(document.querySelector('input')!);
     await vi.advanceTimersByTimeAsync(10);
-    expectStep(box, 'wg.conf Connecting');
+    expect(screen.getByText('wg.conf')).toBeTruthy();
     expect(document.querySelector('#file-error')).toBeNull();
 
     const server = `${'a'.repeat(249)}.com`;
     await nextAnswer(200, {
-      status: 'failed',
-      reason: 'server_not_found',
+      ...failedStatus('start_gluetun', 'look_up_server', 'server_not_found'),
       server,
     });
     await vi.advanceTimersByTimeAsync(5000);
 
     expect(document.querySelector('#file-error')?.textContent.trim()).toBe(
-      `Can’t find the VPN server ${server}`,
+      `Gluetun: can’t find ${server}`,
     );
-    expect(box.textContent).not.toContain('wg.conf');
-    expect(fetch).toHaveBeenCalledTimes(3);
+    expect(screen.queryByText('wg.conf')).toBeNull();
+    expect(fetch).toHaveBeenCalledTimes(4);
   });
 
-  test('connected: reports it and stops polling', async () => {
-    showForm('testing');
-    await nextAnswer(200, { status: 'connected' });
+  test('connected: shows results and stops polling', async () => {
+    showForm(runningStatus('check_kill_switch', 'request_through_vpn'));
+    await nextAnswer(200, connectedStatus);
     await vi.advanceTimersByTimeAsync(5000);
 
-    expect(onconnected).toHaveBeenCalledOnce();
+    expect(screen.getByRole('heading').textContent).toBe('VPN connected');
+    expect(rows()).toEqual([
+      'Start Gluetun 1.2 s connected to nl1.example.com',
+      'Check address 1.2 s 198.51.100.7 instead of 203.0.113.5',
+      'Check kill switch 1.2 s blocks traffic without the tunnel',
+    ]);
+    expect(screen.getByText('wg0.conf')).toBeTruthy();
     expect(fetch).toHaveBeenCalledOnce();
   });
 
   test('slow answer: sends 1 request at a time', async () => {
-    showForm('connecting');
+    showForm(starting);
     fetch.mockReturnValue(new Promise(() => {}));
     await vi.advanceTimersByTimeAsync(5000);
 
@@ -438,47 +544,76 @@ describe('test running', () => {
   });
 
   test.each([
-    [{ reason: 'no_connection' }, 'No connection to the VPN server'],
+    [startFailed, startFailedText],
     [
-      { reason: 'address_not_hidden' },
-      'The VPN doesn’t hide this server’s address',
+      failedStatus('start_gluetun', 'look_up_server', 'server_not_found'),
+      'Gluetun: can’t find nl1.example.com',
     ],
-    [{ reason: 'traffic_without_vpn' }, 'Traffic gets out without the VPN'],
     [
-      { reason: 'server_not_found', server: 'vpn.example.com' },
-      'Can’t find the VPN server vpn.example.com',
+      failedStatus('start_gluetun', null, 'no_public_ip'),
+      'Gluetun: JACKTV_PUBLIC_IP isn’t an IPv4 address',
     ],
-    [{ reason: 'no_public_ip' }, 'JACKTV_PUBLIC_IP isn’t an IPv4 address'],
-    [{ reason: 'internal' }, 'Server error'],
-  ])('failed with %j: shows reason below box', async (failure, text) => {
-    const { input, box } = showForm('testing');
-    await nextAnswer(200, { status: 'failed', ...failure });
+    [failedStatus('start_gluetun', null, 'internal'), 'Gluetun: server error'],
+    [
+      failedStatus('check_address', 'request_through_vpn', 'no_connection'),
+      'Address: GET 203.0.113.5/whoami through the VPN failed',
+    ],
+    [
+      failedStatus(
+        'check_address',
+        'request_through_vpn',
+        'address_not_hidden',
+      ),
+      'Address: the VPN doesn’t hide 203.0.113.5',
+    ],
+    [
+      failedStatus(
+        'check_kill_switch',
+        'request_without_tunnel',
+        'kill_switch_failed',
+      ),
+      'Kill switch: traffic gets out without the tunnel',
+    ],
+    [
+      failedStatus('check_kill_switch', 'start_tunnel', 'no_connection'),
+      'Kill switch: start tunnel failed',
+    ],
+  ])('failed with $reason: shows reason below box', async (failure, text) => {
+    showForm(starting);
+    await nextAnswer(200, failure);
     await vi.advanceTimersByTimeAsync(5000);
 
     expect(fetch).toHaveBeenCalledOnce();
     vi.useRealTimers();
+    const input = document.querySelector('input')!;
     await expectError(input, text);
+    const box = input.closest('label')!;
     expect(box.contains(screen.getByText(text))).toBe(false);
-    expect(box.querySelector('canvas')).toBeNull();
+    expect(document.querySelector('canvas')).toBeNull();
+    expect(screen.queryByRole('list')).toBeNull();
+    expect(document.querySelector('#file-hint')?.className).not.toContain(
+      'invisible',
+    );
   });
 
   test('file gone: shows empty box', async () => {
-    const { input } = showForm('testing');
+    showForm(starting);
     await nextAnswer(404);
 
+    const input = document.querySelector('input')!;
     expect(input.disabled).toBe(false);
     expect(input.hasAttribute('aria-invalid')).toBe(false);
   });
 
   test('session ended: reports it', async () => {
-    showForm('testing');
+    showForm(starting);
     await nextAnswer(401);
 
     expect(onloggedout).toHaveBeenCalledOnce();
   });
 
   test('server gone: reports Server unreachable', async () => {
-    showForm('testing');
+    showForm(starting);
     fetch.mockRejectedValueOnce(new TypeError('Failed to fetch'));
     await vi.advanceTimersByTimeAsync(5000);
 
@@ -492,14 +627,15 @@ describe('test running', () => {
   test.each([
     [500, null],
     [200, null],
-    [200, { status: 'other' }],
-    [200, { status: 'failed' }],
-    [200, { status: 'failed', reason: 'other' }],
-    [200, { status: 'failed', reason: 'toString' }],
-    [200, { status: ['connecting'] }],
-    [200, { status: 'failed', reason: 'server_not_found' }],
+    [200, { status: 'running' }],
+    [200, { ...starting, status: 'other' }],
+    [200, { ...starting, steps: [] }],
+    [200, { ...starting, steps: [{ name: 'other', state: 'running' }] }],
+    [200, { ...startFailed, reason: undefined }],
+    [200, { ...startFailed, reason: 'toString' }],
+    [200, { ...startFailed, steps: starting.steps }],
   ])('answer %i with %j: reports Server error', async (status, body) => {
-    showForm('testing');
+    showForm(starting);
     await nextAnswer(status, body);
 
     expect(onfailed.mock.lastCall?.[0]).toMatchObject({
@@ -509,7 +645,7 @@ describe('test running', () => {
   });
 
   test('form gone: stops polling', async () => {
-    const { unmount } = showForm('testing');
+    const { unmount } = showForm(starting);
     unmount();
     await vi.advanceTimersByTimeAsync(5000);
 
@@ -517,40 +653,63 @@ describe('test running', () => {
   });
 
   test('form gone before answer: reports nothing', async () => {
-    const { unmount } = showForm('testing');
+    const { unmount } = showForm(starting);
     const { promise, resolve } = Promise.withResolvers<Response>();
     fetch.mockReturnValueOnce(promise);
-    await vi.advanceTimersByTimeAsync(1000);
+    await vi.advanceTimersByTimeAsync(250);
 
     unmount();
-    resolve(Response.json({ status: 'connected' }));
+    resolve(new Response(null, { status: 401 }));
     await vi.advanceTimersByTimeAsync(5000);
 
-    expect(onconnected).not.toHaveBeenCalled();
+    expect(onloggedout).not.toHaveBeenCalled();
     expect(fetch).toHaveBeenCalledOnce();
   });
 });
 
 describe('test failed', () => {
   test('after reload: shows reason and accepts new file', async () => {
-    const { input } = showForm({ reason: 'no_connection' });
-    const text = 'No connection to the VPN server';
+    const { input } = showForm(startFailed);
 
-    expect(screen.getByText(text)).toBeTruthy();
+    expect(screen.getByText(startFailedText)).toBeTruthy();
     expect(input.getAttribute('aria-invalid')).toBe('true');
 
     answerWith(204);
+    answerWith(200, starting);
     await choose(input);
 
-    await screen.findByText('Connecting');
-    expect(screen.queryByText(text)).toBeNull();
+    await screen.findByText(startText);
+    expect(screen.queryByText(startFailedText)).toBeNull();
+  });
+
+  test('new file too large: replaces reason', async () => {
+    const { input } = showForm(startFailed);
+    answerWith(413);
+    await choose(input);
+
+    await expectError(input, 'The file is too large');
+    expect(screen.queryByText(startFailedText)).toBeNull();
+    expect(screen.queryByText('wg.conf')).toBeNull();
   });
 
   test('2 files dropped: replaces reason', async () => {
-    const { input, box } = showForm({ reason: 'no_connection' });
+    const { input, box } = showForm(startFailed);
     await drop(box, [file, file]);
 
     await expectError(input, 'Drop 1 file');
-    expect(screen.queryByText('No connection to the VPN server')).toBeNull();
+    expect(screen.queryByText(startFailedText)).toBeNull();
+  });
+});
+
+describe('test passed', () => {
+  test('after reload: shows results without polling', async () => {
+    vi.useFakeTimers();
+    showForm(connectedStatus);
+    await vi.advanceTimersByTimeAsync(5000);
+
+    expect(screen.getByRole('heading').textContent).toBe('VPN connected');
+    expect(screen.getByText('wg0.conf')).toBeTruthy();
+    expect(screen.getAllByRole('listitem').length).toBe(3);
+    expect(fetch).not.toHaveBeenCalled();
   });
 });

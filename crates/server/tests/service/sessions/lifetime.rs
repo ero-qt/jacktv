@@ -200,13 +200,13 @@ mod idle_1_day {
     }
 
     #[tokio::test]
-    async fn vpn_file_moves_end() {
+    async fn vpn_requests_move_end() {
         let server = Server::with_account().await;
         let login = server.log_in("ada", PASSWORD).await;
         let token = login.token();
 
         server.age_sessions(DAY);
-        let answer = server.find_vpn_file(token).await;
+        let answer = server.show_vpn_status(token).await;
         assert_eq!(answer.status, StatusCode::NOT_FOUND);
         assert_eq!(answer.token(), token);
 

@@ -18,7 +18,7 @@ use testcontainers::{Container, GenericImage, core::ExecCommand};
 pub use apps::{JACKUI_URL, TunnelStatus};
 pub use environment::Environment;
 pub use program::Program;
-pub use vpn_server::{CLIENT_TUNNEL_ADDRESS, ECHO_PORT, WIREGUARD_PORT};
+pub use vpn_server::{CLIENT_TUNNEL_ADDRESS, ECHO_PORT, EXIT_ADDRESS, WIREGUARD_PORT};
 
 const NETWORK: &str = "jacktv-test";
 

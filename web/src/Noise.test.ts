@@ -68,6 +68,19 @@ describe('shown', () => {
   });
 });
 
+describe('frozen', () => {
+  test('stops drawing', async () => {
+    const { rerender } = showNoise({ reducedMotion: false });
+    vi.advanceTimersToNextFrame();
+    getContext.mockClear();
+    await rerender({ frozen: true });
+    vi.advanceTimersByTime(1000);
+
+    expect(getContext).not.toHaveBeenCalled();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+});
+
 describe('removed', () => {
   test('cancels its frame', () => {
     const { unmount } = showNoise({ reducedMotion: false });

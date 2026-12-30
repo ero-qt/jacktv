@@ -5,7 +5,6 @@ use std::{
     time::Duration,
 };
 
-use serde::Serialize;
 use tokio::{
     select,
     sync::watch,
@@ -13,38 +12,20 @@ use tokio::{
 };
 
 use super::{
-    GLUETUN_FILE, VPN_FILE, find_server_name,
+    GLUETUN_FILE, VPN_FILE,
     gluetun::{ControlServer, TunnelStatus, is_proxy_error, read_whoami, request_whoami},
+    read_server,
+    vpn_status::{Action, Failure, VpnStatus},
 };
 use crate::{Settings, System, private_file};
 
 const VPN_UNIT: &str = "jacktv-vpn.service";
 
 const ANSWER_TIMEOUT: Duration = Duration::from_secs(10);
-const CUT_TIMEOUT: Duration = Duration::from_secs(5);
-/// Time that the VPN has to work again after the cut.
+const KILL_SWITCH_TIMEOUT: Duration = Duration::from_secs(5);
+/// Time that the VPN has to work again after the tunnel starts.
 const RETURN_LIMIT: Duration = Duration::from_secs(60);
 const RETURN_CHECK_INTERVAL: Duration = Duration::from_secs(1);
-
-#[derive(Clone, Serialize)]
-#[serde(tag = "status", rename_all = "snake_case")]
-pub(crate) enum VpnStatus {
-    Connecting,
-    Testing,
-    Connected,
-    Failed(Failure),
-}
-
-#[derive(Clone, Serialize)]
-#[serde(tag = "reason", rename_all = "snake_case")]
-pub(crate) enum Failure {
-    NoConnection,
-    AddressNotHidden,
-    TrafficWithoutVpn,
-    ServerNotFound { server: String },
-    NoPublicIp,
-    Internal,
-}
 
 #[derive(Default)]
 struct State {
@@ -89,7 +70,7 @@ impl VpnTest {
     pub(crate) fn start(&self) {
         let mut state = lock(&self.state);
         state.run += 1;
-        state.status = Some(VpnStatus::Connecting);
+        state.status = Some(VpnStatus::new());
 
         // sends while `state` is locked because 2 calls at once could otherwise send the older
         // number last
@@ -98,7 +79,9 @@ impl VpnTest {
 
     /// Returns `None` before the first run.
     pub(crate) fn status(&self) -> Option<VpnStatus> {
-        lock(&self.state).status.clone()
+        let mut status = lock(&self.state).status.clone()?;
+        status.measure_step();
+        Some(status)
     }
 }
 
@@ -129,50 +112,66 @@ impl<S: System> Worker<S> {
     }
 
     async fn finish(&self, run: u64) {
-        let status = match self.test(run).await {
-            Ok(()) => VpnStatus::Connected,
+        match self.test(run).await {
+            Ok(()) => self.update(run, VpnStatus::finish_step),
             Err(failure) => {
+                self.update(run, VpnStatus::fail_step);
                 self.systemctl("stop").await;
-                VpnStatus::Failed(failure)
+                self.update(run, |status| status.fail(failure));
             }
-        };
-
-        self.set_status(run, status);
+        }
     }
 
     async fn test(&self, run: u64) -> Result<(), Failure> {
         self.remove_gluetun_file().map_err(internal)?;
 
         let public_ip = self.settings.public_ip.ok_or(Failure::NoPublicIp)?;
+        self.update(run, |status| status.public_ip = Some(public_ip));
         let proxy = self.settings.gluetun_proxy;
         let control = ControlServer::new(self.settings.gluetun_control, &self.settings.data_dir)
             .map_err(internal)?;
 
-        self.write_gluetun_file().await?;
+        self.write_gluetun_file(run).await?;
         // stops and starts the unit because `restart` fails while the pod ends with its last
         // container
-        if !self.systemctl("stop").await
-            || !self.systemctl("start").await
+        self.set_action(run, Action::StopUnit);
+        if !self.systemctl("stop").await {
+            return Err(Failure::NoConnection);
+        }
+        self.set_action(run, Action::StartUnit);
+        if !self.systemctl("start").await
             || wait_for_answer(control.read_status()).await? != TunnelStatus::Running
         {
             return Err(Failure::NoConnection);
         }
 
-        self.set_status(run, VpnStatus::Testing);
+        self.update(run, |status| {
+            status.finish_step();
+            status.set_action(Action::RequestThroughVpn);
+        });
         let address = wait_for_answer(read_whoami(proxy, public_ip)).await?;
         check_address(address, public_ip)?;
 
+        self.update(run, |status| {
+            status.vpn_address = Some(address);
+            status.finish_step();
+            status.set_action(Action::StopTunnel);
+        });
         wait_for_answer(control.set_status(TunnelStatus::Stopped)).await?;
+        self.set_action(run, Action::RequestWithoutTunnel);
         // accepts no response or the proxy's own error because every other response got through
         // without the tunnel
-        if let Ok(Ok(response)) = timeout(CUT_TIMEOUT, request_whoami(proxy, public_ip)).await
-            && timeout(CUT_TIMEOUT, is_proxy_error(response)).await != Ok(true)
+        if let Ok(Ok(response)) =
+            timeout(KILL_SWITCH_TIMEOUT, request_whoami(proxy, public_ip)).await
+            && timeout(KILL_SWITCH_TIMEOUT, is_proxy_error(response)).await != Ok(true)
         {
-            return Err(Failure::TrafficWithoutVpn);
+            return Err(Failure::KillSwitchFailed);
         }
 
+        self.set_action(run, Action::StartTunnel);
         let address = timeout(RETURN_LIMIT, async {
             control.set_status(TunnelStatus::Running).await?;
+            self.set_action(run, Action::RequestThroughVpn);
             // repeats the request because Gluetun already returns `running` before the tunnel works
             loop {
                 if let Ok(address) = wait_for_answer(read_whoami(proxy, public_ip)).await {
@@ -199,20 +198,25 @@ impl<S: System> Worker<S> {
 
     /// Copies the WireGuard file and replaces a server name with its address because Gluetun only
     /// accepts addresses.
-    async fn write_gluetun_file(&self) -> Result<(), Failure> {
+    async fn write_gluetun_file(&self, run: u64) -> Result<(), Failure> {
         let data_dir = &self.settings.data_dir;
         let mut content = fs::read(data_dir.join(VPN_FILE)).map_err(internal)?;
 
-        if let Some((server, port)) = find_server_name(&content) {
-            let addresses = self.system.find_addresses(&server).await;
-            let address = addresses
-                .unwrap_or_default()
-                .into_iter()
-                .find(IpAddr::is_ipv4)
-                .ok_or(Failure::ServerNotFound { server })?;
+        if let Some((server, port)) = read_server(&content) {
+            self.update(run, |status| status.server = Some(server.clone()));
 
-            // Gluetun merges both `[Peer]` sections and uses the last value
-            content.extend(format!("\n[Peer]\nEndpoint = {address}{port}\n").into_bytes());
+            if server.parse::<IpAddr>().is_err() {
+                self.set_action(run, Action::LookUpServer);
+                let addresses = self.system.find_addresses(&server).await;
+                let address = addresses
+                    .unwrap_or_default()
+                    .into_iter()
+                    .find(IpAddr::is_ipv4)
+                    .ok_or(Failure::ServerNotFound)?;
+
+                // Gluetun merges both `[Peer]` sections and uses the last value
+                content.extend(format!("\n[Peer]\nEndpoint = {address}{port}\n").into_bytes());
+            }
         }
 
         // writes on this thread because a write on another thread could end after a newer run's
@@ -229,12 +233,18 @@ impl<S: System> Worker<S> {
             })
     }
 
-    /// Sets the status unless a newer run has started.
-    fn set_status(&self, run: u64, status: VpnStatus) {
+    fn set_action(&self, run: u64, action: Action) {
+        self.update(run, |status| status.set_action(action));
+    }
+
+    /// Changes the status unless a newer run has started.
+    fn update(&self, run: u64, change: impl FnOnce(&mut VpnStatus)) {
         let mut state = lock(&self.state);
 
-        if state.run == run {
-            state.status = Some(status);
+        if state.run == run
+            && let Some(status) = &mut state.status
+        {
+            change(status);
         }
     }
 }

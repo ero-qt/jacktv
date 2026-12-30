@@ -1,4 +1,5 @@
 mod gluetun;
+mod vpn_status;
 mod vpn_test;
 
 use std::{
@@ -12,7 +13,8 @@ use std::{
 };
 
 use crate::private_file;
-pub(crate) use vpn_test::{VpnStatus, VpnTest};
+pub(crate) use vpn_status::VpnStatus;
+pub(crate) use vpn_test::VpnTest;
 
 /// Path of the WireGuard file in the data folder, as the admin sent it.
 pub const VPN_FILE: &str = "wireguard/wg0.conf";
@@ -39,10 +41,6 @@ impl VpnFile {
             path: data_dir.join(VPN_FILE),
             writing: Mutex::new(()),
         }
-    }
-
-    pub(crate) fn exists(&self) -> io::Result<bool> {
-        self.path.try_exists()
     }
 
     pub(crate) fn save(&self, content: &[u8]) -> io::Result<()> {
@@ -72,22 +70,24 @@ pub(crate) fn missing_keys(content: &[u8]) -> Vec<&'static str> {
         .collect()
 }
 
-/// Returns the host of `Endpoint` if it's a name instead of an address, and the rest of the value,
-/// like `:51820`.
-fn find_server_name(content: &[u8]) -> Option<(String, String)> {
+/// Returns the VPN server's name or address from `Endpoint` and the rest of the value, like
+/// `:51820`.
+fn read_server(content: &[u8]) -> Option<(String, String)> {
     let values = read_values(content);
     let endpoint = *values.get(&("peer".to_owned(), "endpoint".to_owned()))?;
     if endpoint.parse::<IpAddr>().is_ok() {
-        return None;
+        return Some((endpoint.to_owned(), String::new()));
     }
 
     let (host, port) = endpoint.split_at(endpoint.rfind(':').unwrap_or(endpoint.len()));
     let address = host.trim_start_matches('[').trim_end_matches(']');
+    let server = if address.parse::<IpAddr>().is_ok() {
+        address
+    } else {
+        host
+    };
 
-    address
-        .parse::<IpAddr>()
-        .is_err()
-        .then(|| (host.to_owned(), port.to_owned()))
+    Some((server.to_owned(), port.to_owned()))
 }
 
 /// Reads the values by section and key in lowercase. Sections with the same name are merged and

@@ -1,7 +1,7 @@
 use std::fs;
 
 use super::{
-    INTERNAL, NO_CONNECTION, PUT_STOPPED, START, STOP, Setup, WHOAMI, assert_failure,
+    INTERNAL, PUT_STOPPED, START, START_FAILED, STOP, Setup, WHOAMI, assert_failure,
     file_with_address,
 };
 use crate::vpn::fakes::Behavior;
@@ -23,30 +23,47 @@ mod vpn_not_running {
             ..Behavior::default()
         });
 
-        assert_failure(behaviors, NO_CONNECTION).await;
+        assert_failure(behaviors, START_FAILED).await;
     }
 }
 
-mod refused_cut {
+mod refused_stop {
     use super::*;
 
     #[tokio::test]
     async fn fails() {
         let mut setup = Setup::new(Behavior::default()).await;
 
-        for vpn_change in [401, 500] {
+        for tunnel_stop in [401, 500] {
             setup
                 .reset(Behavior {
-                    vpn_change,
+                    tunnel_stop,
                     ..Behavior::default()
                 })
                 .await;
 
             setup.save(&file_with_address()).await;
 
-            assert_eq!(setup.result().await, NO_CONNECTION);
+            assert_eq!(
+                setup.result().await,
+                "check_kill_switch stop_tunnel: no_connection"
+            );
             assert_eq!(*setup.vpn.calls(), [STOP, START, WHOAMI, PUT_STOPPED, STOP]);
         }
+    }
+}
+
+mod refused_start {
+    use super::*;
+
+    #[tokio::test]
+    async fn fails() {
+        let behaviors = [401, 500].map(|tunnel_start| Behavior {
+            tunnel_start,
+            ..Behavior::default()
+        });
+
+        assert_failure(behaviors, "check_kill_switch start_tunnel: no_connection").await;
     }
 }
 
@@ -61,7 +78,7 @@ mod wrong_key {
 
         setup.save(&file_with_address()).await;
 
-        assert_eq!(setup.result().await, NO_CONNECTION);
+        assert_eq!(setup.result().await, START_FAILED);
         assert_eq!(*setup.vpn.calls(), [STOP, START, STOP]);
     }
 }

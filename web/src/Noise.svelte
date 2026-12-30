@@ -1,8 +1,15 @@
 <script lang="ts">
+  import type { ClassValue } from 'svelte/elements';
   import { prefersReducedMotion } from 'svelte/motion';
   import { MediaQuery } from 'svelte/reactivity';
 
-  let { class: className }: { class: string } = $props();
+  interface Props {
+    class: ClassValue;
+    /** Stops at the current picture. */
+    frozen?: boolean;
+  }
+
+  let { class: className, frozen = false }: Props = $props();
 
   const grainPixels = 3;
   // draws every 4th frame at 60 Hz
@@ -17,6 +24,9 @@
   let canvas: HTMLCanvasElement;
 
   $effect(() => {
+    if (frozen) {
+      return;
+    }
     if (prefersReducedMotion.current) {
       // draws the still picture again when the text color changes
       darkMode.current;
@@ -77,7 +87,7 @@
   bind:this={canvas}
   aria-hidden="true"
   class={[
-    'pointer-events-none absolute inset-0 -z-10 size-full mask-(image:--mask-noise) [image-rendering:pixelated]',
+    'pointer-events-none absolute inset-0 -z-10 size-full [image-rendering:pixelated]',
     className,
   ]}
 ></canvas>

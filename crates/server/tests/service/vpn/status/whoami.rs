@@ -1,9 +1,6 @@
 use tokio::time::Instant;
 
-use super::{
-    ADDRESS_NOT_HIDDEN, CONNECTED, NO_CONNECTION, Setup, TRAFFIC_WITHOUT_VPN, assert_failure,
-    file_with_address,
-};
+use super::{CONNECTED, Setup, assert_failure, file_with_address};
 use crate::vpn::fakes::{Behavior, PROXY_ERROR, PUBLIC_IP, VPN_ADDRESS, ok, response};
 
 mod own_address {
@@ -11,17 +8,24 @@ mod own_address {
 
     #[tokio::test]
     async fn fails() {
-        let behaviors = [
-            (PUBLIC_IP.to_string(), VPN_ADDRESS.to_owned()),
-            (VPN_ADDRESS.to_owned(), PUBLIC_IP.to_string()),
-        ]
-        .map(|(before_cut, after_cut)| Behavior {
-            before_cut: Some(ok(&before_cut)),
-            after_cut: Some(ok(&after_cut)),
-            ..Behavior::default()
-        });
+        let own_address = Some(ok(&PUBLIC_IP.to_string()));
 
-        assert_failure(behaviors, ADDRESS_NOT_HIDDEN).await;
+        assert_failure(
+            [Behavior {
+                before_stop: own_address.clone(),
+                ..Behavior::default()
+            }],
+            "check_address request_through_vpn: address_not_hidden",
+        )
+        .await;
+        assert_failure(
+            [Behavior {
+                after_restart: own_address,
+                ..Behavior::default()
+            }],
+            "check_kill_switch request_through_vpn: address_not_hidden",
+        )
+        .await;
     }
 }
 
@@ -54,15 +58,19 @@ mod garbage_answer {
             String::new(),
         ]
         .map(|answer| Behavior {
-            before_cut: Some(answer),
+            before_stop: Some(answer),
             ..Behavior::default()
         });
 
-        assert_failure(behaviors, NO_CONNECTION).await;
+        assert_failure(
+            behaviors,
+            "check_address request_through_vpn: no_connection",
+        )
+        .await;
     }
 }
 
-mod answer_during_cut {
+mod answer_without_tunnel {
     use super::*;
 
     #[tokio::test]
@@ -83,21 +91,25 @@ mod answer_during_cut {
             "HTTP/1.1 500 Error\r\nContent-Length: 20\r\n\r\n".to_owned(),
         ]
         .map(|answer| Behavior {
-            during_cut: Some(answer),
+            without_tunnel: Some(answer),
             ..Behavior::default()
         });
 
-        assert_failure(behaviors, TRAFFIC_WITHOUT_VPN).await;
+        assert_failure(
+            behaviors,
+            "check_kill_switch request_without_tunnel: kill_switch_failed",
+        )
+        .await;
     }
 }
 
-mod silence_during_cut {
+mod silence_without_tunnel {
     use super::*;
 
     #[tokio::test(start_paused = true)]
     async fn passes() {
         let setup = Setup::new(Behavior {
-            during_cut: None,
+            without_tunnel: None,
             ..Behavior::default()
         })
         .await;
@@ -108,18 +120,22 @@ mod silence_during_cut {
     }
 }
 
-mod vpn_gone_after_cut {
+mod vpn_gone_after_restart {
     use super::*;
 
     #[tokio::test(start_paused = true)]
     async fn fails() {
-        for after_cut in [None, Some(response(500, PROXY_ERROR))] {
+        for after_restart in [None, Some(response(500, PROXY_ERROR))] {
             let start = Instant::now();
             let behavior = Behavior {
-                after_cut,
+                after_restart,
                 ..Behavior::default()
             };
-            assert_failure([behavior], NO_CONNECTION).await;
+            assert_failure(
+                [behavior],
+                "check_kill_switch request_through_vpn: no_connection",
+            )
+            .await;
 
             assert_eq!(start.elapsed().as_secs(), 60);
         }
@@ -133,10 +149,14 @@ mod silent_proxy {
     async fn fails() {
         let start = Instant::now();
         let behavior = Behavior {
-            before_cut: None,
+            before_stop: None,
             ..Behavior::default()
         };
-        assert_failure([behavior], NO_CONNECTION).await;
+        assert_failure(
+            [behavior],
+            "check_address request_through_vpn: no_connection",
+        )
+        .await;
 
         assert_eq!(start.elapsed().as_secs(), 10);
     }

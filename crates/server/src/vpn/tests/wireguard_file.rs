@@ -1,4 +1,4 @@
-use crate::vpn::missing_keys;
+use crate::vpn::{missing_keys, read_server};
 
 const ALL_KEYS: [&str; 4] = ["PrivateKey", "Address", "PublicKey", "Endpoint"];
 
@@ -25,6 +25,14 @@ fn assert_missing<T: AsRef<[u8]>>(files: impl IntoIterator<Item = T>, keys: &[&s
             String::from_utf8_lossy(file)
         );
     }
+}
+
+fn assert_server(file: &str, server: &str, port: &str) {
+    assert_eq!(
+        read_server(file.as_bytes()),
+        Some((server.to_owned(), port.to_owned())),
+        "{file}"
+    );
 }
 
 mod complete_file {
@@ -65,6 +73,20 @@ mod several_peers {
             &[],
         );
         assert_missing([format!("{FILE}[Peer]\nEndpoint =\n")], &["Endpoint"]);
+    }
+
+    #[test]
+    fn use_last_server() {
+        assert_server(
+            &format!("{FILE}[Peer]\nEndpoint = other.example.com:1\n"),
+            "other.example.com",
+            ":1",
+        );
+        assert_server(
+            &FILE.replace("[Peer]", "[Peer]\nEndpoint = 203.0.113.9:1\n[Peer]"),
+            "vpn.example.com",
+            ":51820",
+        );
     }
 }
 
@@ -135,5 +157,46 @@ mod file_without_utf8 {
         file.push(0xff);
 
         assert_missing([file], &ALL_KEYS);
+    }
+}
+
+mod server_name {
+    use super::*;
+
+    #[test]
+    fn is_read() {
+        let long_name = [&"a".repeat(63)[..]; 4].join(".")[..253].to_owned();
+
+        for (file, name) in [
+            (FILE.replace('\n', "\r\n"), "vpn.example.com"),
+            (format!("\u{feff}{FILE}"), "vpn.example.com"),
+            (FILE.trim_end().to_owned(), "vpn.example.com"),
+            (FILE.to_uppercase(), "VPN.EXAMPLE.COM"),
+            (
+                FILE.replace("vpn.example.com:51820", "\"vpn.example.com:51820\" # name"),
+                "vpn.example.com",
+            ),
+            (FILE.replace("vpn.example.com", &long_name), &long_name),
+        ] {
+            assert_server(&file, name, ":51820");
+        }
+    }
+}
+
+mod server_address {
+    use super::*;
+
+    #[test]
+    fn is_read() {
+        for (endpoint, address, port) in [
+            ("203.0.113.9:51820", "203.0.113.9", ":51820"),
+            ("203.0.113.9", "203.0.113.9", ""),
+            ("[2001:db8::9]:51820", "2001:db8::9", ":51820"),
+            ("2001:db8::9", "2001:db8::9", ""),
+        ] {
+            let file = FILE.replace("vpn.example.com:51820", endpoint);
+
+            assert_server(&file, address, port);
+        }
     }
 }

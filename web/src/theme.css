@@ -14,6 +14,8 @@
   --text-label--line-height: 1.5;
   --text-note: 15px;
   --text-note--line-height: 1.5;
+  --text-detail: 14px;
+  --text-detail--line-height: 1.4;
 
   --color-page: light-dark(#fff, #0e0e10);
   --color-ink: light-dark(#111113, #f4f4f5);
@@ -35,8 +37,11 @@
 
   --opacity-noise-button: 41%;
   --opacity-noise-box: 24%;
+  --opacity-noise-waiting: 10%;
+  --opacity-waiting: 55%;
   /* keeps the noise faint behind the text */
   --mask-noise: radial-gradient(ellipse 34% 75%, rgb(0 0 0 / 0.2) 45%, #000);
+  --mask-noise-row: linear-gradient(90deg, rgb(0 0 0 / 0.15) 45%, #000);
 
   --radius-field: 10px;
   --spacing-strip: 8px;
@@ -45,6 +50,7 @@
   --spacing-page-top: 20vh;
 
   --transition-duration-bar: 450ms;
+  --transition-duration-noise: 500ms;
   --transition-delay-step: 180ms;
 }
 

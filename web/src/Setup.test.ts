@@ -2,6 +2,7 @@ import { fireEvent, render, screen, waitFor } from '@testing-library/svelte';
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 
 import Setup from './Setup.svelte';
+import { connectedStatus, failedStatus, runningStatus } from './testVpnStatus';
 
 const fetch = vi.fn<typeof globalThis.fetch>();
 
@@ -183,24 +184,42 @@ describe('logged in as admin', () => {
     ]);
   });
 
-  test.each([
-    [{ status: 'connecting' }, 'Add your VPN', 'Connecting', 3],
-    [{ status: 'testing' }, 'Add your VPN', 'Testing', 5],
-    [{ status: 'connected' }, 'VPN connected', 'VPN connected', 7],
-    [
-      { status: 'failed', reason: 'no_connection' },
-      'Add your VPN',
-      'No connection to the VPN server',
-      1,
-    ],
-  ])('VPN status %j: shows it', async (status, title, text, bars) => {
-    answerWith(200, status);
+  test('VPN test running: shows its steps', async () => {
+    answerWith(200, runningStatus('start_gluetun', 'start_unit'));
     render(Setup);
 
-    expect((await screen.findByRole('heading')).textContent).toBe(title);
-    expect(screen.getByText(text)).toBeTruthy();
+    expect(await screen.findByText('systemctl start jacktv-vpn')).toBeTruthy();
+    expect(screen.getByRole('heading').textContent).toBe('Add your VPN');
     expect(screen.getByRole('button', { name: 'Log out' })).toBeTruthy();
-    expect(litBars()).toBe(bars);
+    expect(litBars()).toBe(2);
+  });
+
+  test('VPN connected: shows results', async () => {
+    answerWith(200, connectedStatus);
+    render(Setup);
+
+    expect((await screen.findByRole('heading')).textContent).toBe(
+      'VPN connected',
+    );
+    expect(screen.getByText('blocks traffic without the tunnel')).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Log out' })).toBeTruthy();
+    expect(litBars()).toBe(7);
+  });
+
+  test('VPN test failed: shows reason', async () => {
+    answerWith(
+      200,
+      failedStatus('start_gluetun', 'look_up_server', 'server_not_found'),
+    );
+    render(Setup);
+
+    expect((await screen.findByRole('heading')).textContent).toBe(
+      'Add your VPN',
+    );
+    expect(
+      screen.getByText('Gluetun: can’t find nl1.example.com'),
+    ).toBeTruthy();
+    expect(litBars()).toBe(1);
   });
 
   test('session ended: shows Log in', async () => {
@@ -221,7 +240,6 @@ describe('logged in as admin', () => {
   });
 
   test.each([
-    ['saved: shows Add your VPN', 204, 'Add your VPN', 3],
     ['session ended: shows Log in', 401, 'Log in', 0],
     ['error 500: shows Server error', 500, 'Server error', 0],
   ])('file chosen, %s', async (_, status, title, bars) => {
@@ -239,6 +257,22 @@ describe('logged in as admin', () => {
     expect(await screen.findByRole('heading', { name: title })).toBeTruthy();
   });
 
+  test('file saved: shows steps of the VPN test', async () => {
+    answerWith(404);
+    render(Setup);
+    const input = await screen.findByLabelText(
+      'Drop or choose a WireGuard file',
+    );
+    answerWith(204);
+    answerWith(200, runningStatus('start_gluetun', 'look_up_server'));
+    await fireEvent.change(input, {
+      target: { files: [new File([''], 'wg.conf')] },
+    });
+
+    expect(await screen.findByText('look up nl1.example.com')).toBeTruthy();
+    expect(litBars()).toBe(2);
+  });
+
   test('logged out: shows Log in', async () => {
     answerWith(404);
     render(Setup);
@@ -254,7 +288,7 @@ describe('VPN test running', () => {
   beforeEach(async () => {
     history.replaceState(null, '', '/');
     answerWith(200, { name: 'ada', admin: true });
-    answerWith(200, { status: 'connecting' });
+    answerWith(200, runningStatus('start_gluetun', 'look_up_server'));
     vi.useFakeTimers();
     render(Setup);
     await vi.advanceTimersByTimeAsync(0);
@@ -264,24 +298,55 @@ describe('VPN test running', () => {
     vi.useRealTimers();
   });
 
-  test('passes: lights bars of each step', async () => {
-    expect(litBars()).toBe(3);
+  test('passes: lights 1 bar per success', async () => {
+    expect(litBars()).toBe(2);
 
-    answerWith(200, { status: 'testing' });
-    await vi.advanceTimersByTimeAsync(1000);
-    expect(litBars()).toBe(5);
-
-    answerWith(200, { status: 'connected' });
-    await vi.advanceTimersByTimeAsync(1000);
-    expect(litBars()).toBe(7);
+    for (const [status, bars] of [
+      [runningStatus('start_gluetun', 'start_unit'), 2],
+      [runningStatus('check_address', 'request_through_vpn'), 3],
+      [runningStatus('check_kill_switch', 'stop_tunnel'), 4],
+      [runningStatus('check_kill_switch', 'request_without_tunnel'), 4],
+      [runningStatus('check_kill_switch', 'start_tunnel'), 5],
+      [runningStatus('check_kill_switch', 'request_through_vpn'), 6],
+      [connectedStatus, 7],
+    ] as const) {
+      answerWith(200, status);
+      await vi.advanceTimersByTimeAsync(250);
+      expect(litBars()).toBe(bars);
+    }
     expect(screen.getByRole('heading').textContent).toBe('VPN connected');
   });
 
-  test('fails: shows reason and 1 bar', async () => {
-    answerWith(200, { status: 'failed', reason: 'no_connection' });
-    await vi.advanceTimersByTimeAsync(1000);
+  test('starts over: turns off bars and clears results', async () => {
+    for (const [status, bars] of [
+      [runningStatus('check_kill_switch', 'start_tunnel'), 5],
+      [runningStatus('start_gluetun', 'stop_unit'), 2],
+    ] as const) {
+      answerWith(200, status);
+      await vi.advanceTimersByTimeAsync(250);
+      expect(litBars()).toBe(bars);
+    }
 
-    expect(screen.getByText('No connection to the VPN server')).toBeTruthy();
+    expect(screen.queryByText('connected to nl1.example.com')).toBeNull();
+    expect(screen.getByText('systemctl stop jacktv-vpn')).toBeTruthy();
+  });
+
+  test('fails: shows reason and 1 bar', async () => {
+    answerWith(200, runningStatus('check_kill_switch', 'start_tunnel'));
+    await vi.advanceTimersByTimeAsync(250);
+    answerWith(
+      200,
+      failedStatus(
+        'check_kill_switch',
+        'request_without_tunnel',
+        'kill_switch_failed',
+      ),
+    );
+    await vi.advanceTimersByTimeAsync(250);
+
+    expect(
+      screen.getByText('Kill switch: traffic gets out without the tunnel'),
+    ).toBeTruthy();
     expect(litBars()).toBe(1);
   });
 
@@ -298,15 +363,15 @@ describe('VPN test running', () => {
 
 describe('logged out while VPN test answers', () => {
   test.each([
-    [200, { status: 'connected' }],
-    [200, { status: 'failed', reason: 'no_connection' }],
+    [200, connectedStatus],
+    [200, failedStatus('start_gluetun', 'start_unit', 'no_connection')],
     [401, null],
-  ])('answer %i with %j: shows Log in', async (status, body) => {
+  ])('answer %i with $1.status: shows Log in', async (status, body) => {
     history.replaceState(null, '', '/');
     vi.useFakeTimers();
     try {
       answerWith(200, { name: 'ada', admin: true });
-      answerWith(200, { status: 'testing' });
+      answerWith(200, runningStatus('check_address', 'request_through_vpn'));
       render(Setup);
       await vi.advanceTimersByTimeAsync(0);
       const logout = Promise.withResolvers<Response>();
@@ -314,7 +379,7 @@ describe('logged out while VPN test answers', () => {
       await fireEvent.click(screen.getByRole('button', { name: 'Log out' }));
 
       answerWith(status, body);
-      await vi.advanceTimersByTimeAsync(1000);
+      await vi.advanceTimersByTimeAsync(250);
       logout.resolve(new Response(null, { status: 204 }));
       await vi.advanceTimersByTimeAsync(5000);
 
@@ -371,8 +436,9 @@ describe('logged out while VPN file is saved', () => {
 
   test('save answers first: shows Log in', async () => {
     const { answerSave, answerLogout } = await startBoth();
+    answerWith(200, runningStatus('start_gluetun', 'start_unit'));
     answerSave(204);
-    await screen.findByText('Connecting');
+    await screen.findByText('systemctl start jacktv-vpn');
     expect(
       screen.getByRole<HTMLButtonElement>('button', { name: 'Log out' })
         .disabled,

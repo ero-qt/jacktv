@@ -6,7 +6,7 @@
   import VpnForm from './VpnForm.svelte';
   import { checkLink, readAccount } from './account';
   import type { RequestFailure } from './request';
-  import { readVpnStatus, type VpnFailure, type VpnStep } from './vpn';
+  import { countSuccesses, readVpnStatus, type VpnStatus } from './vpn';
 
   interface Message {
     title: string;
@@ -17,7 +17,6 @@
     | 'account-form'
     | 'login-form'
     | 'vpn-form'
-    | 'vpn-connected'
     | { friendName: string }
     | { message: Message };
 
@@ -41,19 +40,16 @@
   let screen = $state<Screen>();
   const loggedIn = $derived(
     screen === 'vpn-form' ||
-      screen === 'vpn-connected' ||
       (typeof screen === 'object' && 'friendName' in screen),
   );
-  let vpnStatus = $state<VpnStep | VpnFailure>();
-  // counts the account, the saved file, the connection and the test
-  const finished = $derived.by(() => {
-    if (screen === 'vpn-connected') {
-      return 4;
+  let vpnStatus = $state<VpnStatus>();
+  const successes = $derived.by(() => {
+    if (!loggedIn) {
+      return 0;
     }
-    if (screen === 'vpn-form' && typeof vpnStatus === 'string') {
-      return vpnStatus === 'testing' ? 3 : 2;
-    }
-    return loggedIn ? 1 : 0;
+    return screen === 'vpn-form' && vpnStatus
+      ? 1 + countSuccesses(vpnStatus)
+      : 1;
   });
 
   if (code) {
@@ -85,8 +81,6 @@
 
     if (result === 'logged_out') {
       screen = 'login-form';
-    } else if (result === 'connected') {
-      screen = 'vpn-connected';
     } else {
       vpnStatus = result === 'not_saved' ? undefined : result;
       screen = 'vpn-form';
@@ -101,7 +95,7 @@
 <!-- reloads the page because the browser doesn't do it when only the part after # changes -->
 <svelte:window onhashchange={() => location.reload()} />
 
-<Strip {finished} />
+<Strip {successes} />
 {#if loggedIn}
   <header class="absolute top-strip right-0 px-5 pt-3">
     <LogOut
@@ -129,12 +123,9 @@
     {:else if screen === 'vpn-form'}
       <VpnForm
         bind:status={vpnStatus}
-        onconnected={() => (screen = 'vpn-connected')}
         onloggedout={() => (screen = 'login-form')}
         onfailed={showFailure}
       />
-    {:else if screen === 'vpn-connected'}
-      <h1 class="font-title text-title text-balance">VPN connected</h1>
     {:else if screen && 'friendName' in screen}
       <h1 class="font-title text-title text-balance wrap-anywhere">
         Logged in as {screen.friendName}

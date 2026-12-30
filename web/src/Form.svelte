@@ -108,7 +108,7 @@
   >
     {button}
     {#if running}
-      <Noise class="opacity-noise-button" />
+      <Noise class="mask-(image:--mask-noise) opacity-noise-button" />
     {/if}
   </button>
 </form>
