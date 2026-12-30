@@ -1,6 +1,6 @@
 use tokio::time::Instant;
 
-use super::{CONNECTED, Setup, assert_failure, file_with_address};
+use super::{FINISHED, Setup, assert_failure, file_with_address};
 use crate::vpn::fakes::{Behavior, PROXY_ERROR, PUBLIC_IP, VPN_ADDRESS, ok, response};
 
 mod own_address {
@@ -116,7 +116,7 @@ mod silence_without_tunnel {
 
         setup.save(&file_with_address()).await;
 
-        assert_eq!(setup.result().await, CONNECTED);
+        assert_eq!(setup.result().await, FINISHED);
     }
 }
 

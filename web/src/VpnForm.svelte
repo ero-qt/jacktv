@@ -5,10 +5,13 @@
   import VpnSteps from './VpnSteps.svelte';
   import type { RequestFailure } from './request';
   import {
+    appFailed,
     failureText,
     readVpnStatus,
     saveVpnFile,
     type SaveResult,
+    startApps,
+    type StartResult,
     stepTitle,
     type StatusResult,
     type VpnKey,
@@ -16,7 +19,7 @@
   } from './vpn';
 
   interface Props {
-    /** Status of the VPN test, `undefined` before a file is saved. */
+    /** Status of the latest run, `undefined` before a file is saved. */
     status?: VpnStatus;
     onloggedout: () => void;
     onfailed: (failure: RequestFailure) => void;
@@ -24,7 +27,7 @@
 
   let { status = $bindable(), onloggedout, onfailed }: Props = $props();
 
-  // often enough to show most actions of the test
+  // often enough to show most actions of a run
   const pollMilliseconds = 250;
   // name of the saved file on the server
   const savedName = 'wg0.conf';
@@ -34,18 +37,23 @@
   let fileError = $state<string>();
   let missing = $state<VpnKey[]>([]);
   let dragging = $state(false);
+  let starting = $state(false);
 
   const saving = $derived(file !== undefined && !status);
+  const canTryAgain = $derived(status !== undefined && appFailed(status));
   const showsSteps = $derived(
-    status !== undefined && status.status !== 'failed',
+    status !== undefined && (status.status !== 'failed' || canTryAgain),
   );
   const title = $derived(
-    status?.status === 'connected' ? 'VPN connected' : 'Add your VPN',
+    status?.status === 'finished' ? 'Setup finished' : 'Add your VPN',
   );
   const error = $derived(fileError ?? (status && failureText(status)));
   const announcement = $derived.by(() => {
-    if (status?.status === 'connected') {
+    if (status?.status === 'finished') {
       return title;
+    }
+    if (canTryAgain) {
+      return error;
     }
     const step = status?.steps.find(({ state }) => state === 'running');
     return step && stepTitle(step);
@@ -125,6 +133,29 @@
     }
   }
 
+  async function tryAgain() {
+    starting = true;
+    let result: StartResult;
+    try {
+      result = await startApps();
+    } catch (failure) {
+      if (!destroyed) {
+        onfailed(failure as RequestFailure);
+      }
+      return;
+    }
+
+    if (destroyed) {
+      return;
+    }
+    if (result === 'logged_out') {
+      onloggedout();
+    } else {
+      await poll();
+      starting = false;
+    }
+  }
+
   function pollLater() {
     pollTimer = window.setTimeout(poll, pollMilliseconds);
   }
@@ -152,7 +183,7 @@
       status = result;
       if (result.status === 'running') {
         pollLater();
-      } else if (result.status === 'failed') {
+      } else if (result.status === 'failed' && !appFailed(result)) {
         await enableInput();
       }
     }
@@ -221,15 +252,30 @@
     />
   </label>
 {/if}
-{#if error}
-  <div id="file-error" class="mt-3 text-note text-bad">
-    <p class="wrap-anywhere">{error}</p>
-    {#if missing.length > 0}
-      <ul class="list-disc pl-5">
-        {#each missing as key}
-          <li>{key}</li>
-        {/each}
-      </ul>
-    {/if}
-  </div>
-{/if}
+<!-- keeps the space of the button because a new scroll bar would move the page -->
+<div class="mt-3">
+  {#if canTryAgain}
+    <button
+      class="relative isolate w-full cursor-pointer overflow-clip rounded-field bg-main px-5 py-3.25 font-semibold text-on-main disabled:cursor-default"
+      disabled={starting}
+      aria-busy={starting}
+      onclick={tryAgain}
+    >
+      Try again
+      {#if starting}
+        <Noise class="mask-(image:--mask-noise) opacity-noise-button" />
+      {/if}
+    </button>
+  {:else if error}
+    <div id="file-error" class="text-note text-bad">
+      <p class="wrap-anywhere">{error}</p>
+      {#if missing.length > 0}
+        <ul class="list-disc pl-5">
+          {#each missing as key}
+            <li>{key}</li>
+          {/each}
+        </ul>
+      {/if}
+    </div>
+  {/if}
+</div>

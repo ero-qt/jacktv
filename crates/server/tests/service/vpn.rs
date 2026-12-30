@@ -70,6 +70,15 @@ impl Server {
         send(self.app.clone(), request).await
     }
 
+    async fn start_apps(&self, token: &str) -> Answer {
+        let request = Request::post("/api/apps/start")
+            .header(header::COOKIE, format!("{SESSION_COOKIE}={token}"))
+            .body(Body::empty())
+            .unwrap();
+
+        send(self.app.clone(), request).await
+    }
+
     fn vpn_file(&self) -> PathBuf {
         self.data_dir.path().join(VPN_FILE)
     }

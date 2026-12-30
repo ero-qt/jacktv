@@ -29,14 +29,13 @@ pub struct Environment {
     pub vpn_server: VpnServer,
     pub control_key: String,
     pub admin_password: String,
+    pub jackett_api_key: String,
 }
 
 impl Environment {
     /// Boots the server and starts all apps.
     pub fn start(image: &GenericImage) -> Self {
         let environment = Self::boot(image);
-        environment.run_ok("systemctl start jacktv-jackett");
-        environment.save_jackett_api_key();
         environment.start_apps();
 
         environment
@@ -53,6 +52,7 @@ impl Environment {
         let admin_password = random_secret();
         let database_password = random_secret();
         let jwt_secret = random_secret();
+        let jackett_api_key = random_secret();
 
         let vpn_env = format!(
             r#"HTTP_CONTROL_SERVER_AUTH_DEFAULT_ROLE={{"auth":"apikey","apikey":"{control_key}"}}"#
@@ -61,7 +61,8 @@ impl Environment {
         let jackui_env = format!(
             "JACKUI_PG_PASSWORD={database_password}\n\
              JACKUI_ADMIN_PASSWORD={admin_password}\n\
-             JACKUI_JWT_SECRET={jwt_secret}\n"
+             JACKUI_JWT_SECRET={jwt_secret}\n\
+             JACKETT_API_KEY={jackett_api_key}\n"
         );
 
         let create_lock = CREATE_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
@@ -77,6 +78,10 @@ impl Environment {
             .with_copy_to(settings_file("postgres.env"), postgres_env)
             .with_copy_to(settings_file("jackui.env"), jackui_env)
             .with_copy_to(
+                settings_file("jackett_api_key.txt").with_mode(0o644),
+                jackett_api_key.clone(),
+            )
+            .with_copy_to(
                 settings_file("wireguard/wg0.conf"),
                 vpn_server.client_config(),
             )
@@ -89,7 +94,9 @@ impl Environment {
             vpn_server,
             control_key,
             admin_password,
+            jackett_api_key,
         };
+        environment.run_ok("chmod 700 /var/lib/jacktv");
         environment.wait_for_systemd();
         environment.occupy_root_cgroup();
         environment.start_leak_counter();

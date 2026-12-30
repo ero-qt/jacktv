@@ -48,7 +48,10 @@ mod refused_stop {
                 setup.result().await,
                 "check_kill_switch stop_tunnel: no_connection"
             );
-            assert_eq!(*setup.vpn.calls(), [STOP, START, WHOAMI, PUT_STOPPED, STOP]);
+            assert_eq!(
+                *setup.system.calls(),
+                [STOP, START, WHOAMI, PUT_STOPPED, STOP]
+            );
         }
     }
 }
@@ -79,7 +82,7 @@ mod wrong_key {
         setup.save(&file_with_address()).await;
 
         assert_eq!(setup.result().await, START_FAILED);
-        assert_eq!(*setup.vpn.calls(), [STOP, START, STOP]);
+        assert_eq!(*setup.system.calls(), [STOP, START, STOP]);
     }
 }
 

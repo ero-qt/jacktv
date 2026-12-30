@@ -48,11 +48,11 @@ export function failedStatus(
   return { ...status, status: 'failed', reason };
 }
 
-export const connectedStatus: VpnStatus = {
+export const finishedStatus: VpnStatus = {
   ...createStatus(stepNames.length, {
     state: 'done',
     action: null,
     milliseconds: 0,
   }),
-  status: 'connected',
+  status: 'finished',
 };

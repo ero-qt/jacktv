@@ -1,7 +1,5 @@
 use std::time::Duration;
 
-use serde_json::Value;
-
 use super::{CLIENT_TUNNEL_ADDRESS, Environment, Output, read_unit_values, wait_until};
 
 pub const JACKUI_URL: &str = "http://127.0.0.1:8989";
@@ -27,28 +25,18 @@ impl Environment {
         });
     }
 
-    pub(super) fn save_jackett_api_key(&self) {
-        let mut api_key = None;
-        wait_until(
-            "Jackett creates its API key",
-            Duration::from_secs(60),
-            || {
-                api_key = self.read_jackett_api_key();
-                api_key.is_some()
-            },
-        );
-
-        self.run_ok(&format!(
-            "echo JACKETT_API_KEY={} >> /var/lib/jacktv/jackui.env",
-            api_key.unwrap()
+    /// Searches with the key and returns whether Jackett accepts it.
+    pub fn jackett_accepts_key(&self, key: &str) -> bool {
+        let output = self.run_in_app_network(&format!(
+            "curl -sS --max-time 30 -o /dev/null -w '%{{http_code}}' \
+             'http://127.0.0.1:9117/api/v2.0/indexers/all/results?apikey={key}'"
         ));
-    }
 
-    fn read_jackett_api_key(&self) -> Option<String> {
-        let config = self.run("podman exec jacktv-jackett cat /config/Jackett/ServerConfig.json");
-        let config: Value = serde_json::from_str(&config.stdout).ok()?;
-
-        config["APIKey"].as_str().map(str::to_owned)
+        match output.stdout.as_str() {
+            "200" => true,
+            "401" => false,
+            status => panic!("Jackett returned {status}: {}", output.stderr),
+        }
     }
 
     pub fn tunnel_works(&self) -> bool {

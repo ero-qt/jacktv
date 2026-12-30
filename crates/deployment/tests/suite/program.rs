@@ -1,16 +1,21 @@
 use std::time::Duration;
 
-use deployment::{EXIT_ADDRESS, Environment, Program, wait_until};
+use deployment::{EXIT_ADDRESS, Environment, JACKUI_URL, Program, wait_until};
 use serde_json::Value;
 
 use super::IMAGE;
 
 const SERVER_NAME: &str = "vpn.example.com";
+const APP_UNITS: [&str; 3] = ["jacktv-jackett", "jacktv-postgres", "jacktv-jackui"];
+
+fn read_status(program: &Program) -> Value {
+    serde_json::from_str(&program.vpn_status()).unwrap()
+}
 
 fn wait_for_result(program: &Program) -> Value {
     let mut status = Value::Null;
-    wait_until("the VPN test ends", Duration::from_secs(240), || {
-        status = serde_json::from_str(&program.vpn_status()).unwrap();
+    wait_until("the run ends", Duration::from_secs(480), || {
+        status = read_status(program);
         status["status"] != "running"
     });
 
@@ -23,36 +28,139 @@ fn assert_no_secrets(environment: &Environment, file: &str, log: &str) {
         .find_map(|line| line.strip_prefix("PrivateKey = "))
         .unwrap();
 
-    for secret in [&environment.control_key, private_key] {
+    for secret in [
+        &environment.control_key,
+        &environment.jackett_api_key,
+        private_key,
+    ] {
         assert!(!log.contains(secret));
     }
+}
+
+/// Installs a script that `jacktv` runs instead of `systemctl`.
+fn replace_systemctl(environment: &Environment, script: &str) {
+    environment.run_ok(&format!(
+        "cat > /usr/local/bin/systemctl <<'EOF'\n#!/bin/sh\n{script}EOF\n\
+         chmod 755 /usr/local/bin/systemctl"
+    ));
 }
 
 mod vpn_file {
     use super::*;
 
     #[test]
-    fn connects_vpn() {
+    fn finishes_setup() {
         let environment = Environment::boot_with_program(&IMAGE);
         let address = &environment.vpn_server.address;
         environment.run_ok(&format!("echo '{address} {SERVER_NAME}' >> /etc/hosts"));
         let program = environment.start_program();
         let file = environment.vpn_server.client_config();
 
-        // saves it again because the VPN already runs then
+        // saves it again because the VPN and the apps already run then
         for _ in 0..2 {
             program.save_vpn_file(&file.replace(address, SERVER_NAME));
 
             let status = wait_for_result(&program);
-            assert_eq!(status["status"], "connected");
+            assert_eq!(status["status"], "finished", "{status}");
             assert_eq!(status["server"], SERVER_NAME);
             assert_eq!(status["vpn_address"], EXIT_ADDRESS);
         }
         assert_eq!(environment.unit_state("jacktv-vpn"), "active");
-        assert_eq!(environment.unit_state("jacktv-jackett"), "inactive");
+        for unit in APP_UNITS {
+            assert_eq!(environment.unit_state(unit), "active", "{unit}");
+        }
+        environment.run_ok(&format!("curl -fsS {JACKUI_URL}/healthz"));
+        assert!(environment.jackett_accepts_key(&environment.jackett_api_key));
         assert_eq!(environment.leaked_packets(), 0);
 
         assert_no_secrets(&environment, &file, &environment.program_log());
+    }
+}
+
+mod new_file_while_apps_start {
+    use super::*;
+
+    #[test]
+    fn finishes_setup() {
+        let environment = Environment::boot_with_program(&IMAGE);
+        let program = environment.start_program();
+        let file = environment.vpn_server.client_config();
+        // creates the database first because Postgres can't use one that is only half created
+        program.save_vpn_file(&file);
+        assert_eq!(wait_for_result(&program)["status"], "finished");
+
+        program.save_vpn_file(&file);
+        wait_until("Postgres starts", Duration::from_secs(240), || {
+            environment.unit_state("jacktv-postgres") == "activating"
+        });
+
+        program.save_vpn_file(&file);
+        assert_eq!(read_status(&program)["steps"][0]["state"], "running");
+
+        let status = wait_for_result(&program);
+        assert_eq!(status["status"], "finished", "{status}");
+        for unit in APP_UNITS {
+            assert_eq!(environment.unit_state(unit), "active", "{unit}");
+        }
+        assert_eq!(environment.leaked_packets(), 0);
+    }
+}
+
+mod vpn_gone_before_app_start {
+    use super::*;
+
+    // stops the VPN right before `jacktv` starts Postgres for the first time
+    const SYSTEMCTL: &str = r#"case "$*" in
+*start*jacktv-postgres*) mkdir /tmp/stopped 2> /dev/null && /usr/bin/systemctl stop jacktv-vpn ;;
+esac
+exec /usr/bin/systemctl "$@"
+"#;
+
+    #[test]
+    fn starts_no_app_until_next_test() {
+        let environment = Environment::boot_with_program(&IMAGE);
+        replace_systemctl(&environment, SYSTEMCTL);
+        let program = environment.start_program();
+
+        program.save_vpn_file(&environment.vpn_server.client_config());
+
+        let status = wait_for_result(&program);
+        assert_eq!(status["reason"], "app_not_started", "{status}");
+        assert_eq!(status["steps"][4]["action"], "start_postgres");
+        assert_eq!(environment.containers(), Vec::<String>::new());
+
+        program.start_apps();
+        assert_eq!(wait_for_result(&program)["status"], "finished");
+        for unit in APP_UNITS {
+            assert_eq!(environment.unit_state(unit), "active", "{unit}");
+        }
+        assert_eq!(environment.leaked_packets(), 0);
+    }
+}
+
+mod vpn_gone_before_health_check {
+    use super::*;
+
+    // stops the VPN right after `jacktv` has started JackUI
+    const SYSTEMCTL: &str = r#"/usr/bin/systemctl "$@" || exit
+case "$*" in
+*start*jacktv-jackui*) /usr/bin/systemctl stop jacktv-vpn ;;
+esac
+"#;
+
+    #[test]
+    fn stops_apps() {
+        let environment = Environment::boot_with_program(&IMAGE);
+        replace_systemctl(&environment, SYSTEMCTL);
+        let program = environment.start_program();
+
+        program.save_vpn_file(&environment.vpn_server.client_config());
+
+        let status = wait_for_result(&program);
+        assert_eq!(status["reason"], "app_not_started", "{status}");
+        assert_eq!(status["steps"][4]["action"], "request_health");
+        assert_eq!(environment.containers(), Vec::<String>::new());
+        assert_eq!(environment.leaked_packets(), 0);
     }
 }
 

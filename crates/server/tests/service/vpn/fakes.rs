@@ -17,26 +17,32 @@ use tokio::{
     io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
     net::{TcpListener, TcpStream},
     sync::Semaphore,
-    time::sleep,
+    time::{Instant, sleep},
 };
 
 pub(super) const CONTROL_KEY: &str = "control-key";
 pub(super) const PUBLIC_IP: Ipv4Addr = Ipv4Addr::new(192, 0, 2, 1);
 pub(super) const VPN_ADDRESS: &str = "198.51.100.7";
+pub(super) const JACKUI_UNIT: &str = "jacktv-jackui.service";
 /// Body of the proxy's response with status 500 when its own request fails.
 pub(super) const PROXY_ERROR: &str = "server error\n";
 
-/// Results of the fake VPN's parts. The VPN test passes with the default.
+/// Results of the fake system's parts. The VPN test passes and the apps start with the default.
 pub(super) struct Behavior {
     pub(super) stop: fn() -> io::Result<bool>,
     pub(super) start: fn() -> io::Result<bool>,
+    /// Returns whether an app starts, from its unit and the number of the attempt.
+    pub(super) start_app: fn(&str, usize) -> io::Result<bool>,
+    /// Returns JackUI's response from the time since its start. JackUI doesn't respond for `None`.
+    pub(super) health: fn(Duration) -> Option<String>,
     pub(super) lookup: fn() -> io::Result<Vec<IpAddr>>,
     /// Status and body that the control server returns for `GET /v1/vpn/status`.
     pub(super) vpn_status: (u16, &'static str),
     /// Statuses that the control server returns for `PUT /v1/vpn/status`.
     pub(super) tunnel_stop: u16,
     pub(super) tunnel_start: u16,
-    /// Time that each lookup, `systemctl` call, tunnel change and response of the proxy takes.
+    /// Time that each lookup, `systemctl` call, tunnel change and response of the proxy and JackUI
+    /// takes.
     pub(super) delay: Duration,
     /// Responses of the proxy before the tunnel stops, while it's stopped and after it starts
     /// again. The proxy doesn't respond for `None`.
@@ -50,6 +56,8 @@ impl Default for Behavior {
         Self {
             stop: || Ok(true),
             start: || Ok(true),
+            start_app: |_, _| Ok(true),
+            health: |_| Some(ok("")),
             lookup: || {
                 Ok(vec![
                     "2001:db8::7".parse().unwrap(),
@@ -85,39 +93,48 @@ enum Tunnel {
     StartedAgain,
 }
 
-/// Imitates the VPN's unit, Gluetun's control server and Gluetun's proxy.
+/// Imitates the units, Gluetun's control server, Gluetun's proxy and JackUI.
 #[derive(Clone)]
-pub(super) struct FakeVpn {
+pub(super) struct FakeSystem {
     control: SocketAddr,
     proxy: SocketAddr,
+    jackui: SocketAddr,
     behavior: Arc<Behavior>,
-    /// A start of the unit waits for 1 permit.
+    /// A start of the VPN's unit waits for 1 permit.
     pub(super) starts: Arc<Semaphore>,
+    /// A start of an app's unit waits for 1 permit.
+    pub(super) app_starts: Arc<Semaphore>,
     calls: Arc<Mutex<Vec<String>>>,
     tunnel: Arc<Mutex<Tunnel>>,
+    jackui_start: Arc<Mutex<Option<Instant>>>,
 }
 
-impl FakeVpn {
+impl FakeSystem {
     pub(super) async fn start(behavior: Behavior) -> Self {
         let control_listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
         let proxy_listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+        let jackui_listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
 
-        let vpn = Self {
+        let system = Self {
             control: control_listener.local_addr().unwrap(),
             proxy: proxy_listener.local_addr().unwrap(),
+            jackui: jackui_listener.local_addr().unwrap(),
             behavior: Arc::new(behavior),
             starts: Arc::new(Semaphore::new(Semaphore::MAX_PERMITS)),
+            app_starts: Arc::new(Semaphore::new(Semaphore::MAX_PERMITS)),
             calls: Arc::default(),
             tunnel: Arc::new(Mutex::new(Tunnel::Fresh)),
+            jackui_start: Arc::default(),
         };
 
         let control = Router::new()
             .route("/v1/vpn/status", get(read_status).put(change_status))
-            .with_state(vpn.clone());
+            .with_state(system.clone());
         tokio::spawn(async move { axum::serve(control_listener, control).await });
-        tokio::spawn(vpn.clone().serve_proxy(proxy_listener));
+        tokio::spawn(system.clone().serve(proxy_listener, Self::proxy_response));
+        tokio::spawn(system.clone().serve(jackui_listener, Self::health_response));
 
-        vpn
+        system
     }
 
     pub(super) fn settings(&self, data_dir: &Path) -> Settings {
@@ -126,26 +143,32 @@ impl FakeVpn {
             public_ip: Some(PUBLIC_IP),
             gluetun_control: self.control,
             gluetun_proxy: self.proxy,
+            jackui: self.jackui,
         }
     }
 
-    /// Lets starts of the unit wait until `starts` gets permits.
+    /// Lets starts of the VPN's unit wait until `starts` gets permits.
     pub(super) fn hold_starts(&self) {
         self.starts.forget_permits(Semaphore::MAX_PERMITS);
     }
 
-    /// All calls of the unit, the control server, the proxy and the lookup in their order.
+    /// Lets starts of the apps' units wait until `app_starts` gets permits.
+    pub(super) fn hold_app_starts(&self) {
+        self.app_starts.forget_permits(Semaphore::MAX_PERMITS);
+    }
+
+    /// All calls of the units, the control server, the proxy, JackUI and the lookup in their order.
     pub(super) fn calls(&self) -> MutexGuard<'_, Vec<String>> {
         self.calls.lock().unwrap()
     }
 
-    async fn serve_proxy(self, listener: TcpListener) {
+    async fn serve(self, listener: TcpListener, respond: fn(&Self) -> Option<String>) {
         while let Ok((connection, _)) = listener.accept().await {
-            tokio::spawn(self.clone().answer_proxy_request(connection));
+            tokio::spawn(self.clone().answer_request(connection, respond));
         }
     }
 
-    async fn answer_proxy_request(self, connection: TcpStream) {
+    async fn answer_request(self, connection: TcpStream, respond: fn(&Self) -> Option<String>) {
         let mut connection = BufReader::new(connection);
         let mut request_line = String::new();
         if connection.read_line(&mut request_line).await.unwrap_or(0) == 0 {
@@ -158,12 +181,7 @@ impl FakeVpn {
         }
         self.calls().push(request_line.trim_end().to_owned());
 
-        let tunnel = *self.tunnel.lock().unwrap();
-        let answer = match tunnel {
-            Tunnel::Fresh => &self.behavior.before_stop,
-            Tunnel::Stopped => &self.behavior.without_tunnel,
-            Tunnel::StartedAgain => &self.behavior.after_restart,
-        };
+        let answer = respond(&self);
         sleep(self.behavior.delay).await;
         match answer {
             // ignores a failure because the client may stop reading
@@ -171,19 +189,39 @@ impl FakeVpn {
             None => std::future::pending().await,
         }
     }
+
+    fn proxy_response(&self) -> Option<String> {
+        let tunnel = *self.tunnel.lock().unwrap();
+        let answer = match tunnel {
+            Tunnel::Fresh => &self.behavior.before_stop,
+            Tunnel::Stopped => &self.behavior.without_tunnel,
+            Tunnel::StartedAgain => &self.behavior.after_restart,
+        };
+
+        answer.clone()
+    }
+
+    fn health_response(&self) -> Option<String> {
+        let start = self.jackui_start.lock().unwrap();
+
+        (self.behavior.health)(start.expect("JackUI should run").elapsed())
+    }
 }
 
-async fn read_status(State(vpn): State<FakeVpn>, headers: HeaderMap) -> (StatusCode, &'static str) {
+async fn read_status(
+    State(system): State<FakeSystem>,
+    headers: HeaderMap,
+) -> (StatusCode, &'static str) {
     if !has_key(&headers) {
         return (StatusCode::UNAUTHORIZED, "");
     }
 
-    let (status, body) = vpn.behavior.vpn_status;
+    let (status, body) = system.behavior.vpn_status;
     (StatusCode::from_u16(status).unwrap(), body)
 }
 
 async fn change_status(
-    State(vpn): State<FakeVpn>,
+    State(system): State<FakeSystem>,
     headers: HeaderMap,
     body: String,
 ) -> (StatusCode, &'static str) {
@@ -192,13 +230,13 @@ async fn change_status(
     }
 
     let (tunnel, status) = match body.as_str() {
-        r#"{"status":"stopped"}"# => (Tunnel::Stopped, vpn.behavior.tunnel_stop),
-        r#"{"status":"running"}"# => (Tunnel::StartedAgain, vpn.behavior.tunnel_start),
+        r#"{"status":"stopped"}"# => (Tunnel::Stopped, system.behavior.tunnel_stop),
+        r#"{"status":"running"}"# => (Tunnel::StartedAgain, system.behavior.tunnel_start),
         _ => return (StatusCode::BAD_REQUEST, ""),
     };
-    *vpn.tunnel.lock().unwrap() = tunnel;
-    vpn.calls().push(format!("PUT {body}"));
-    sleep(vpn.behavior.delay).await;
+    *system.tunnel.lock().unwrap() = tunnel;
+    system.calls().push(format!("PUT {body}"));
+    sleep(system.behavior.delay).await;
     (
         StatusCode::from_u16(status).unwrap(),
         r#"{"outcome":"done"}"#,
@@ -211,7 +249,7 @@ fn has_key(headers: &HeaderMap) -> bool {
         .is_some_and(|key| key == CONTROL_KEY)
 }
 
-impl System for FakeVpn {
+impl System for FakeSystem {
     async fn systemctl(&self, verb: &'static str, unit: &'static str) -> io::Result<bool> {
         self.calls().push(format!("{verb} {unit}"));
         sleep(self.behavior.delay).await;
@@ -222,6 +260,19 @@ impl System for FakeVpn {
         self.starts.acquire().await.unwrap().forget();
         *self.tunnel.lock().unwrap() = Tunnel::Fresh;
         (self.behavior.start)()
+    }
+
+    async fn start_app(&self, unit: &'static str) -> io::Result<bool> {
+        let call = format!("start {unit}");
+        self.calls().push(call.clone());
+        let attempt = self.calls().iter().filter(|name| **name == call).count();
+        sleep(self.behavior.delay).await;
+
+        self.app_starts.acquire().await.unwrap().forget();
+        if unit == JACKUI_UNIT {
+            *self.jackui_start.lock().unwrap() = Some(Instant::now());
+        }
+        (self.behavior.start_app)(unit, attempt)
     }
 
     async fn find_addresses(&self, host: &str) -> io::Result<Vec<IpAddr>> {

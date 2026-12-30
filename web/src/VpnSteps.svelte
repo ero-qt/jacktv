@@ -1,6 +1,6 @@
 <script lang="ts">
   import Noise from './Noise.svelte';
-  import { stepDetail, stepTitle, type VpnStatus } from './vpn';
+  import { hasFailed, stepDetail, stepTitle, type VpnStatus } from './vpn';
 
   let { status }: { status: VpnStatus } = $props();
 
@@ -16,7 +16,10 @@
   class="mt-7 grid grid-cols-1 divide-y divide-line overflow-clip rounded-field border-2 border-line bg-field"
 >
   {#each status.steps as step}
-    <li class="relative isolate flex flex-col justify-center px-4 py-2">
+    <li
+      data-failed={hasFailed(status, step) || undefined}
+      class="group relative isolate flex flex-col justify-center px-4 py-2 data-failed:text-bad"
+    >
       <div class="flex items-baseline justify-between gap-3">
         <span
           class={[
@@ -32,7 +35,9 @@
           </time>
         {/if}
       </div>
-      <p class="min-h-lh truncate text-detail text-soft">
+      <p
+        class="min-h-lh truncate text-detail text-soft group-data-failed:text-bad"
+      >
         {stepDetail(status, step)}
       </p>
       <Noise

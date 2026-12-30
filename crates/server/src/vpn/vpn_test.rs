@@ -1,15 +1,10 @@
 use std::{
     fs, io,
     net::{IpAddr, Ipv4Addr},
-    sync::{Arc, Mutex, MutexGuard, PoisonError},
     time::Duration,
 };
 
-use tokio::{
-    select,
-    sync::watch,
-    time::{sleep, timeout},
-};
+use tokio::time::{sleep, timeout};
 
 use super::{
     GLUETUN_FILE, VPN_FILE,
@@ -17,112 +12,18 @@ use super::{
     read_server,
     vpn_status::{Action, Failure, VpnStatus},
 };
-use crate::{Settings, System, private_file};
+use crate::{System, http::ANSWER_TIMEOUT, private_file, setup::Worker};
 
-const VPN_UNIT: &str = "jacktv-vpn.service";
+pub(crate) const VPN_UNIT: &str = "jacktv-vpn.service";
 
-const ANSWER_TIMEOUT: Duration = Duration::from_secs(10);
 const KILL_SWITCH_TIMEOUT: Duration = Duration::from_secs(5);
 /// Time that the VPN has to work again after the tunnel starts.
 const RETURN_LIMIT: Duration = Duration::from_secs(60);
 const RETURN_CHECK_INTERVAL: Duration = Duration::from_secs(1);
 
-#[derive(Default)]
-struct State {
-    /// Number of the latest run, 0 before the first run.
-    run: u64,
-    status: Option<VpnStatus>,
-}
-
-/// Connects the VPN in the background and tests that it hides the server.
-pub(crate) struct VpnTest {
-    state: Arc<Mutex<State>>,
-    latest_run: watch::Sender<u64>,
-}
-
-impl VpnTest {
-    /// Starts the first run if the WireGuard file exists.
-    pub(crate) fn new(settings: Settings, system: impl System) -> Self {
-        // also starts if the folder is unreadable because the run then fails with a reason
-        let file_exists = settings
-            .data_dir
-            .join(VPN_FILE)
-            .try_exists()
-            .unwrap_or(true);
-
-        let state = Arc::default();
-        let (latest_run, runs) = watch::channel(0);
-        let worker = Worker {
-            settings,
-            system,
-            state: Arc::clone(&state),
-        };
-        tokio::spawn(worker.work(runs));
-
-        let test = Self { state, latest_run };
-        if file_exists {
-            test.start();
-        }
-        test
-    }
-
-    /// Starts a new run, which replaces the current run.
-    pub(crate) fn start(&self) {
-        let mut state = lock(&self.state);
-        state.run += 1;
-        state.status = Some(VpnStatus::new());
-
-        // sends while `state` is locked because 2 calls at once could otherwise send the older
-        // number last
-        self.latest_run.send_replace(state.run);
-    }
-
-    /// Returns `None` before the first run.
-    pub(crate) fn status(&self) -> Option<VpnStatus> {
-        let mut status = lock(&self.state).status.clone()?;
-        status.measure_step();
-        Some(status)
-    }
-}
-
-fn lock(state: &Mutex<State>) -> MutexGuard<'_, State> {
-    state.lock().unwrap_or_else(PoisonError::into_inner)
-}
-
-struct Worker<S> {
-    settings: Settings,
-    system: S,
-    state: Arc<Mutex<State>>,
-}
-
 impl<S: System> Worker<S> {
-    async fn work(self, mut runs: watch::Receiver<u64>) {
-        while runs.changed().await.is_ok() {
-            loop {
-                let run = *runs.borrow_and_update();
-
-                select! {
-                    biased;
-                    // drops the current run
-                    Ok(()) = runs.changed() => {}
-                    () = self.finish(run) => break,
-                }
-            }
-        }
-    }
-
-    async fn finish(&self, run: u64) {
-        match self.test(run).await {
-            Ok(()) => self.update(run, VpnStatus::finish_step),
-            Err(failure) => {
-                self.update(run, VpnStatus::fail_step);
-                self.systemctl("stop").await;
-                self.update(run, |status| status.fail(failure));
-            }
-        }
-    }
-
-    async fn test(&self, run: u64) -> Result<(), Failure> {
+    /// Connects the VPN and tests that it hides the server.
+    pub(crate) async fn test_vpn(&self, run: u64) -> Result<(), Failure> {
         self.remove_gluetun_file().map_err(internal)?;
 
         let public_ip = self.settings.public_ip.ok_or(Failure::NoPublicIp)?;
@@ -135,11 +36,11 @@ impl<S: System> Worker<S> {
         // stops and starts the unit because `restart` fails while the pod ends with its last
         // container
         self.set_action(run, Action::StopUnit);
-        if !self.systemctl("stop").await {
+        if !self.systemctl("stop", VPN_UNIT).await {
             return Err(Failure::NoConnection);
         }
         self.set_action(run, Action::StartUnit);
-        if !self.systemctl("start").await
+        if !self.systemctl("start", VPN_UNIT).await
             || wait_for_answer(control.read_status()).await? != TunnelStatus::Running
         {
             return Err(Failure::NoConnection);
@@ -184,7 +85,10 @@ impl<S: System> Worker<S> {
         let Ok(Ok(address)) = address else {
             return Err(Failure::NoConnection);
         };
-        check_address(address, public_ip)
+        check_address(address, public_ip)?;
+
+        self.update(run, VpnStatus::finish_step);
+        Ok(())
     }
 
     /// Removes the copy of an older WireGuard file because Gluetun would use it if this run fails
@@ -221,31 +125,6 @@ impl<S: System> Worker<S> {
 
         // writes on this thread because a write on another thread could end after a newer run's
         private_file::save_bytes(&data_dir.join(GLUETUN_FILE), &content).map_err(internal)
-    }
-
-    async fn systemctl(&self, verb: &'static str) -> bool {
-        self.system
-            .systemctl(verb, VPN_UNIT)
-            .await
-            .unwrap_or_else(|error| {
-                eprintln!("can't run systemctl: {error}");
-                false
-            })
-    }
-
-    fn set_action(&self, run: u64, action: Action) {
-        self.update(run, |status| status.set_action(action));
-    }
-
-    /// Changes the status unless a newer run has started.
-    fn update(&self, run: u64, change: impl FnOnce(&mut VpnStatus)) {
-        let mut state = lock(&self.state);
-
-        if state.run == run
-            && let Some(status) = &mut state.status
-        {
-            change(status);
-        }
     }
 }
 

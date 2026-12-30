@@ -1,6 +1,6 @@
 use std::net::Ipv4Addr;
 
-use crate::vpn::{vpn_status::Failure, vpn_test::check_address};
+use crate::vpn::{Failure, vpn_test::check_address};
 
 mod private_address {
     use super::*;

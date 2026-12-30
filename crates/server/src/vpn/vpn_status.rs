@@ -3,17 +3,17 @@ use std::net::Ipv4Addr;
 use serde::Serialize;
 use tokio::time::Instant;
 
-/// Progress and results of 1 run of the VPN test.
+/// Progress and results of 1 run, which tests the VPN and starts the apps.
 #[derive(Clone, Serialize)]
 pub(crate) struct VpnStatus {
     #[serde(flatten)]
-    state: TestState,
+    state: RunState,
     /// Name or address of the VPN server.
     pub(super) server: Option<String>,
     pub(super) public_ip: Option<Ipv4Addr>,
     /// Address that websites see through the VPN.
     pub(super) vpn_address: Option<Ipv4Addr>,
-    steps: [Step; 3],
+    steps: [Step; 5],
     #[serde(skip)]
     current: usize,
     #[serde(skip)]
@@ -22,20 +22,21 @@ pub(crate) struct VpnStatus {
 
 #[derive(Clone, Serialize)]
 #[serde(tag = "status", rename_all = "snake_case")]
-enum TestState {
+enum RunState {
     Running,
-    Connected,
+    Finished,
     Failed(Failure),
 }
 
 #[derive(Clone, Serialize)]
 #[serde(tag = "reason", rename_all = "snake_case")]
-pub(super) enum Failure {
+pub(crate) enum Failure {
     NoConnection,
     AddressNotHidden,
     KillSwitchFailed,
     ServerNotFound,
     NoPublicIp,
+    AppNotStarted,
     Internal,
 }
 
@@ -53,6 +54,8 @@ enum StepName {
     StartGluetun,
     CheckAddress,
     CheckKillSwitch,
+    StartJackett,
+    StartJackui,
 }
 
 #[derive(Clone, Copy, Serialize)]
@@ -66,7 +69,7 @@ enum StepState {
 
 #[derive(Clone, Copy, Serialize)]
 #[serde(rename_all = "snake_case")]
-pub(super) enum Action {
+pub(crate) enum Action {
     LookUpServer,
     StopUnit,
     StartUnit,
@@ -74,15 +77,21 @@ pub(super) enum Action {
     StopTunnel,
     RequestWithoutTunnel,
     StartTunnel,
+    StartJackett,
+    StartPostgres,
+    StartJackui,
+    RequestHealth,
 }
 
 impl VpnStatus {
     /// Starts the first step.
-    pub(super) fn new() -> Self {
+    pub(crate) fn new() -> Self {
         let mut steps = [
             StepName::StartGluetun,
             StepName::CheckAddress,
             StepName::CheckKillSwitch,
+            StepName::StartJackett,
+            StepName::StartJackui,
         ]
         .map(|name| Step {
             name,
@@ -93,7 +102,7 @@ impl VpnStatus {
         steps[0].state = StepState::Running;
 
         Self {
-            state: TestState::Running,
+            state: RunState::Running,
             server: None,
             public_ip: None,
             vpn_address: None,
@@ -103,12 +112,12 @@ impl VpnStatus {
         }
     }
 
-    pub(super) fn set_action(&mut self, action: Action) {
+    pub(crate) fn set_action(&mut self, action: Action) {
         self.steps[self.current].action = Some(action);
     }
 
-    /// Ends the current step and starts the next step. The VPN is connected after the last step.
-    pub(super) fn finish_step(&mut self) {
+    /// Ends the current step and starts the next step. The run is finished after the last step.
+    pub(crate) fn finish_step(&mut self) {
         self.measure_step();
         let step = &mut self.steps[self.current];
         step.state = StepState::Done;
@@ -119,22 +128,22 @@ impl VpnStatus {
             self.current += 1;
             self.current_start = Instant::now();
         } else {
-            self.state = TestState::Connected;
+            self.state = RunState::Finished;
         }
     }
 
-    /// Stops the time of the current step. The test runs until `fail`.
-    pub(super) fn fail_step(&mut self) {
+    /// Stops the time of the current step. The status stays `running` until `fail`.
+    pub(crate) fn fail_step(&mut self) {
         self.measure_step();
         self.steps[self.current].state = StepState::Failed;
     }
 
-    pub(super) fn fail(&mut self, failure: Failure) {
-        self.state = TestState::Failed(failure);
+    pub(crate) fn fail(&mut self, failure: Failure) {
+        self.state = RunState::Failed(failure);
     }
 
     /// Updates the time of the current step if it still runs.
-    pub(super) fn measure_step(&mut self) {
+    pub(crate) fn measure_step(&mut self) {
         let step = &mut self.steps[self.current];
         if matches!(step.state, StepState::Running) {
             step.milliseconds = self.current_start.elapsed().as_millis();

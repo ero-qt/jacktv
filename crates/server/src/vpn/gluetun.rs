@@ -6,13 +6,10 @@ use std::{
 
 use axum::http::{HeaderValue, Method, Request, Response, StatusCode, header};
 use http_body_util::{BodyExt, Limited};
-use hyper::{
-    body::{Bytes, Incoming},
-    client::conn::http1,
-};
-use hyper_util::rt::TokioIo;
+use hyper::body::{Bytes, Incoming};
 use serde::{Deserialize, Serialize};
-use tokio::net::TcpStream;
+
+use crate::http;
 
 const ENV_FILE: &str = "vpn.env";
 const KEY_VARIABLE: &str = "HTTP_CONTROL_SERVER_AUTH_DEFAULT_ROLE";
@@ -72,7 +69,7 @@ impl ControlServer {
             .body(body)
             .map_err(io::Error::other)?;
 
-        send(self.address, request).await
+        http::send(self.address, request).await
     }
 }
 
@@ -87,7 +84,7 @@ pub(super) async fn request_whoami(
         .body(String::new())
         .map_err(io::Error::other)?;
 
-    send(proxy, request).await
+    http::send(proxy, request).await
 }
 
 pub(super) async fn read_whoami(proxy: SocketAddr, public_ip: Ipv4Addr) -> io::Result<Ipv4Addr> {
@@ -106,17 +103,6 @@ pub(super) async fn is_proxy_error(response: Response<Incoming>) -> bool {
         && collect_body(response, PROXY_ERROR.len())
             .await
             .is_ok_and(|body| body == PROXY_ERROR)
-}
-
-async fn send(address: SocketAddr, request: Request<String>) -> io::Result<Response<Incoming>> {
-    let connection = TokioIo::new(TcpStream::connect(address).await?);
-    let (mut sender, connection) = http1::handshake(connection)
-        .await
-        .map_err(io::Error::other)?;
-    // ends when `sender` and the response are dropped
-    tokio::spawn(connection);
-
-    sender.send_request(request).await.map_err(io::Error::other)
 }
 
 /// Reads the body of a response and returns an error if the status isn't 200.

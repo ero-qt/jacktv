@@ -25,11 +25,15 @@ use tower::ServiceExt;
 const PASSWORD: &str = "long enough password";
 const SESSION_COOKIE: &str = "__Host-jacktv";
 
-/// A system without the VPN's unit.
-struct NoVpn;
+/// A system without the units.
+struct NoUnits;
 
-impl System for NoVpn {
+impl System for NoUnits {
     async fn systemctl(&self, _: &'static str, _: &'static str) -> io::Result<bool> {
+        Ok(false)
+    }
+
+    async fn start_app(&self, _: &'static str) -> io::Result<bool> {
         Ok(false)
     }
 
@@ -103,9 +107,10 @@ fn start_app(data_dir: &Path) -> Router {
         public_ip: Some(Ipv4Addr::new(192, 0, 2, 1)),
         gluetun_control: nowhere,
         gluetun_proxy: nowhere,
+        jackui: nowhere,
     };
 
-    server::app(settings, NoVpn)
+    server::app(settings, NoUnits)
 }
 
 async fn get(data_dir: &Path, address: &str) -> Answer {

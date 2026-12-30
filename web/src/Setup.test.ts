@@ -2,7 +2,7 @@ import { fireEvent, render, screen, waitFor } from '@testing-library/svelte';
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 
 import Setup from './Setup.svelte';
-import { connectedStatus, failedStatus, runningStatus } from './testVpnStatus';
+import { failedStatus, finishedStatus, runningStatus } from './testVpnStatus';
 
 const fetch = vi.fn<typeof globalThis.fetch>();
 
@@ -194,12 +194,12 @@ describe('logged in as admin', () => {
     expect(litBars()).toBe(2);
   });
 
-  test('VPN connected: shows results', async () => {
-    answerWith(200, connectedStatus);
+  test('setup finished: shows results', async () => {
+    answerWith(200, finishedStatus);
     render(Setup);
 
     expect((await screen.findByRole('heading')).textContent).toBe(
-      'VPN connected',
+      'Setup finished',
     );
     expect(screen.getByText('blocks traffic without the tunnel')).toBeTruthy();
     expect(screen.getByRole('button', { name: 'Log out' })).toBeTruthy();
@@ -306,20 +306,23 @@ describe('VPN test running', () => {
       [runningStatus('check_address', 'request_through_vpn'), 3],
       [runningStatus('check_kill_switch', 'stop_tunnel'), 4],
       [runningStatus('check_kill_switch', 'request_without_tunnel'), 4],
-      [runningStatus('check_kill_switch', 'start_tunnel'), 5],
-      [runningStatus('check_kill_switch', 'request_through_vpn'), 6],
-      [connectedStatus, 7],
+      [runningStatus('check_kill_switch', 'start_tunnel'), 4],
+      [runningStatus('check_kill_switch', 'request_through_vpn'), 4],
+      [runningStatus('start_jackett', 'start_jackett'), 5],
+      [runningStatus('start_jackui', 'start_postgres'), 6],
+      [runningStatus('start_jackui', 'request_health'), 6],
+      [finishedStatus, 7],
     ] as const) {
       answerWith(200, status);
       await vi.advanceTimersByTimeAsync(250);
       expect(litBars()).toBe(bars);
     }
-    expect(screen.getByRole('heading').textContent).toBe('VPN connected');
+    expect(screen.getByRole('heading').textContent).toBe('Setup finished');
   });
 
   test('starts over: turns off bars and clears results', async () => {
     for (const [status, bars] of [
-      [runningStatus('check_kill_switch', 'start_tunnel'), 5],
+      [runningStatus('check_kill_switch', 'start_tunnel'), 4],
       [runningStatus('start_gluetun', 'stop_unit'), 2],
     ] as const) {
       answerWith(200, status);
@@ -331,7 +334,18 @@ describe('VPN test running', () => {
     expect(screen.getByText('systemctl stop jacktv-vpn')).toBeTruthy();
   });
 
-  test('fails: shows reason and 1 bar', async () => {
+  test('app fails: keeps bars of finished steps', async () => {
+    answerWith(
+      200,
+      failedStatus('start_jackui', 'start_jackui', 'app_not_started'),
+    );
+    await vi.advanceTimersByTimeAsync(250);
+
+    expect(screen.getByRole('button', { name: 'Try again' })).toBeTruthy();
+    expect(litBars()).toBe(6);
+  });
+
+  test('VPN test fails: shows reason and 1 bar', async () => {
     answerWith(200, runningStatus('check_kill_switch', 'start_tunnel'));
     await vi.advanceTimersByTimeAsync(250);
     answerWith(
@@ -363,7 +377,7 @@ describe('VPN test running', () => {
 
 describe('logged out while VPN test answers', () => {
   test.each([
-    [200, connectedStatus],
+    [200, finishedStatus],
     [200, failedStatus('start_gluetun', 'start_unit', 'no_connection')],
     [401, null],
   ])('answer %i with $1.status: shows Log in', async (status, body) => {

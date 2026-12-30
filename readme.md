@@ -4,7 +4,7 @@ jacktv helps you set up your own streaming service on your own server. Its Podma
 
 - The apps only reach the internet and DNS servers through [Gluetun](https://github.com/qdm12/gluetun)'s tunnel.
 - The apps can't reach other services on the server.
-- Everything stops with the VPN container and stays off until you start the units again.
+- Everything stops with the VPN container and stays off until you or `jacktv` start the units again.
 
 ## Units
 
@@ -45,7 +45,7 @@ Put these variables in the `.env` files in `/var/lib/jacktv`:
 | `jackui.env` | `JACKUI_PG_PASSWORD` | same database password |
 | `jackui.env` | `JACKUI_ADMIN_PASSWORD` | password for the `admin` user |
 | `jackui.env` | `JACKUI_JWT_SECRET` | at least 32 random characters |
-| `jackui.env` | `JACKETT_API_KEY` | Jackett's API key, see [First start](#first-start) |
+| `jackui.env` | `JACKETT_API_KEY` | same key as in [`jackett_api_key.txt`](#jacketts-api-key) |
 
 > [!IMPORTANT]
 > Without `HTTP_CONTROL_SERVER_AUTH_DEFAULT_ROLE`, every program on the server can stop the VPN through port 8000.
@@ -53,6 +53,23 @@ Put these variables in the `.env` files in `/var/lib/jacktv`:
 Save the WireGuard config of your VPN provider as `/var/lib/jacktv/wireguard/wg0.conf` or add it as an admin on the [setup page](#setup-page).
 
 Gluetun uses `gluetun.conf` instead of `wg0.conf` if both exist in the folder. `jacktv` writes `gluetun.conf` for each [VPN test](#vpn-test), so restart `jacktv` after you change `wg0.conf` yourself. `Endpoint` only has to be an IP address if you start the units without `jacktv` and `gluetun.conf` doesn't exist.
+
+### Jackett's API key
+
+```sh
+key=$(od -An -v -N16 -tx1 /dev/urandom | tr -d ' \n')
+printf %s "$key" | sudo install -m 644 /dev/stdin /var/lib/jacktv/jackett_api_key.txt
+printf '\nJACKETT_API_KEY=%s\n' "$key" | sudo tee -a /var/lib/jacktv/jackui.env > /dev/null
+```
+
+- `jackett_api_key.txt` has to end without a line break because Jackett would use the line break as part of the key.
+- The file has mode 644 because Jackett reads it as another user. Other users on the server can't read it because `/var/lib/jacktv` has mode 700.
+- Jackett only uses the file while its own config doesn't have a key. For a `jacktv-jackett` volume with another key, remove the volume, which also removes Jackett's indexers and settings:
+
+```sh
+sudo systemctl stop jacktv-vpn
+sudo podman volume rm jacktv-jackett
+```
 
 ## Install
 
@@ -67,20 +84,13 @@ sed -n 's/^Image=//p' deploy/*.container | xargs -n 1 sudo podman pull
 
 `50-jacktv.rules` lets the user `jacktv` start and stop `jacktv-vpn`, `jacktv-postgres`, `jacktv-jackett` and `jacktv-jackui` without root.
 
-## First start
-
-Jackett creates its API key on the first start. Start Jackett alone and copy the key to `JACKETT_API_KEY` in `jackui.env`:
-
-```sh
-sudo systemctl start jacktv-jackett
-sudo podman exec jacktv-jackett grep APIKey /config/Jackett/ServerConfig.json
-```
-
 ## Use
 
+`jacktv` starts the apps after it has tested the VPN, see [Setup page](#setup-page).
+
 ```sh
-sudo systemctl start jacktv-jackett jacktv-jackui  # starts the VPN and the apps
 sudo systemctl stop jacktv-vpn                     # stops the VPN and the apps
+sudo systemctl start jacktv-jackett jacktv-jackui  # starts the VPN and the apps without the VPN test
 ```
 
 The units don't start at boot.
@@ -140,43 +150,48 @@ Open `http://127.0.0.1:8080` without a code to log in again. The setup page show
 | `POST /api/logout` | | 204, also without a session |
 | `GET /api/me` | | 200 with `name` and `admin` of the logged-in account or 401 without a session |
 | `PUT /api/vpn/file` | WireGuard file | 204 for a saved file, 401 without a session, 403 for an account that isn't an admin, 413 for too large a file or 422 with the missing keys in `missing` |
-| `GET /api/vpn/status` | | 200 with the [status](#vpn-test) of the VPN test, 404 before the first test, 401 without a session or 403 for an account that isn't an admin |
+| `GET /api/vpn/status` | | 200 with the [status](#vpn-test) of the VPN test and the apps, 404 before the first test, 401 without a session or 403 for an account that isn't an admin |
+| `POST /api/apps/start` | | 204 for a new run from the [VPN test](#vpn-test) on, 404 before the first test, 401 without a session or 403 for an account that isn't an admin |
 
 The `POST` bodies are JSON. If a value in the body is missing or isn't text, the address returns status 422 without a body. The `/api` addresses return status 500 when `jacktv` can't read or write its files.
 
 ### VPN test
 
-`jacktv` tests the VPN each time an admin saves a WireGuard file. It also tests the VPN when it starts if there is a file already. The test stops and starts `jacktv-vpn`, which stops the apps too. The apps stay off until you start them.
+`jacktv` tests the VPN each time an admin saves a WireGuard file. It also tests the VPN when it starts if there is a file already. The test stops and starts `jacktv-vpn`, which stops the apps too. The apps only start again after the VPN has passed the test.
 
 1. Start Gluetun: `jacktv` looks up the VPN server if `Endpoint` has a name, then it stops and starts `jacktv-vpn` and the VPN connects.
 2. Check address: `http://<JACKTV_PUBLIC_IP>/whoami` returns a public address through the VPN that isn't `JACKTV_PUBLIC_IP`.
 3. Check kill switch: the same request fails while the tunnel is stopped and works again after the tunnel starts.
+4. Start Jackett: `jacktv` starts `jacktv-jackett` and waits until Jackett answers.
+5. Start JackUI: `jacktv` starts `jacktv-postgres` and `jacktv-jackui`. JackUI has 120 seconds to return status 200 for `http://127.0.0.1:8989/healthz`.
 
 The setup page shows the current action, the result and the time of each step.
 
-`/whoami` has to return the IPv4 address that a request came from, as plain text without a line break. `jacktv` doesn't serve this address. If a step fails, `jacktv` stops `jacktv-vpn` and shows the reason on the setup page.
+`jacktv` starts the apps with `systemctl start --job-mode=ignore-requirements`, so an app doesn't start if `jacktv-vpn` has stopped since the test. Without this option, systemd would start `jacktv-vpn` again without a test.
+
+`/whoami` has to return the IPv4 address that a request came from, as plain text without a line break. `jacktv` doesn't serve this address. If one of the first 3 steps fails, `jacktv` stops `jacktv-vpn` and shows the reason on the setup page. If an app doesn't start, `jacktv` stops the apps but not `jacktv-vpn`. `Try again` on the setup page then repeats all steps.
 
 `GET /api/vpn/status` returns this JSON:
 
 | Name | Value |
 |---|---|
-| `status` | `running`, `connected` or `failed`, a failed test is `running` until `jacktv-vpn` has stopped |
-| `reason` | why the test failed, only for `failed` |
+| `status` | `running`, `finished` or `failed`, a failed run is `running` until `jacktv-vpn` or the apps have stopped |
+| `reason` | why the run failed, only for `failed` |
 | `server` | name or address of the VPN server |
 | `public_ip` | `JACKTV_PUBLIC_IP` |
 | `vpn_address` | address that `/whoami` returned through the VPN |
-| `steps` | `start_gluetun`, `check_address` and `check_kill_switch` in this order |
+| `steps` | `start_gluetun`, `check_address`, `check_kill_switch`, `start_jackett` and `start_jackui` in this order |
 
-`server`, `public_ip` and `vpn_address` are `null` until the test gets to them. Each step has these values:
+`server`, `public_ip` and `vpn_address` are `null` until the run gets to them. Each step has these values:
 
 | Name | Value |
 |---|---|
 | `name` | name of the step |
 | `state` | `waiting`, `running`, `done` or `failed` |
-| `action` | current or failed action: `look_up_server`, `stop_unit`, `start_unit`, `request_through_vpn`, `stop_tunnel`, `request_without_tunnel`, `start_tunnel` or `null` |
+| `action` | current or failed action: `look_up_server`, `stop_unit`, `start_unit`, `request_through_vpn`, `stop_tunnel`, `request_without_tunnel`, `start_tunnel`, `start_jackett`, `start_postgres`, `start_jackui`, `request_health` or `null` |
 | `milliseconds` | time that the step has taken |
 
-A failed test has one of these reasons:
+A failed run has one of these reasons:
 
 | `reason` | Description |
 |---|---|
@@ -186,6 +201,7 @@ A failed test has one of these reasons:
 | `server_not_found` | `jacktv` didn't find an IPv4 address for the name in `server` |
 | `no_public_ip` | `JACKTV_PUBLIC_IP` isn't an IPv4 address |
 | `internal` | `jacktv` couldn't read or write its files or find the API key in `vpn.env` |
+| `app_not_started` | an app didn't start, `POST /api/apps/start` tries again |
 
 ## Checks
 

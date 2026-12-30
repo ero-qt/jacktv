@@ -9,3 +9,9 @@ Pod=jacktv.pod
 StartWithPod=false
 
 Volume=jacktv-jackett:/config
+# has the same key as `JACKETT_API_KEY` in `jackui.env`
+Volume=/var/lib/jacktv/jackett_api_key.txt:/config/Jackett/api_key.txt:ro
+
+HealthCmd=curl -fsS -o /dev/null http://localhost:9117/health
+HealthInterval=5s
+Notify=healthy

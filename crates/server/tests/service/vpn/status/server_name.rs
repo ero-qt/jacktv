@@ -2,7 +2,7 @@ use std::{fs, io};
 
 use server::{GLUETUN_FILE, VPN_FILE};
 
-use super::{CONNECTED, SERVER_NOT_FOUND, STOP, Setup};
+use super::{FINISHED, SERVER_NOT_FOUND, STOP, Setup};
 use crate::{
     mode,
     vpn::{FILE, fakes::Behavior},
@@ -24,8 +24,8 @@ mod known_name {
 
             setup.save(&file).await;
 
-            assert_eq!(setup.result().await, CONNECTED);
-            assert_eq!(setup.vpn.calls()[..2], ["lookup vpn.example.com", STOP]);
+            assert_eq!(setup.result().await, FINISHED);
+            assert_eq!(setup.system.calls()[..2], ["lookup vpn.example.com", STOP]);
             assert_eq!(
                 setup.gluetun_file(),
                 format!("{file}\n[Peer]\nEndpoint = {new_endpoint}\n")
@@ -44,7 +44,7 @@ mod odd_name {
     async fn is_returned() {
         let mut setup = Setup::new(Behavior::default()).await;
 
-        for name in ["", "vpn example", r#"vpn","status":"connected"#, "vpn\t\\"] {
+        for name in ["", "vpn example", r#"vpn","status":"finished"#, "vpn\t\\"] {
             setup
                 .reset(Behavior {
                     lookup: || Err(io::ErrorKind::NotFound.into()),
@@ -82,7 +82,7 @@ mod unknown_name {
 
             assert_eq!(setup.result().await, SERVER_NOT_FOUND);
             assert_eq!(setup.status().await["server"], "vpn.example.com");
-            assert_eq!(*setup.vpn.calls(), ["lookup vpn.example.com", STOP]);
+            assert_eq!(*setup.system.calls(), ["lookup vpn.example.com", STOP]);
         }
     }
 }
@@ -97,8 +97,8 @@ mod address {
 
         setup.save(&file).await;
 
-        assert_eq!(setup.result().await, CONNECTED);
-        assert_eq!(setup.vpn.calls()[0], STOP);
+        assert_eq!(setup.result().await, FINISHED);
+        assert_eq!(setup.system.calls()[0], STOP);
         assert_eq!(setup.status().await["server"], "2001:db8::9");
         assert_eq!(setup.gluetun_file(), file);
     }

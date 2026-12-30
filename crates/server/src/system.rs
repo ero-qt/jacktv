@@ -2,7 +2,7 @@ use std::{io, net::IpAddr};
 
 use tokio::{net::lookup_host, process::Command};
 
-/// The parts of the operating system that the VPN test uses.
+/// The parts of the operating system that the service uses.
 pub trait System: Send + Sync + 'static {
     /// Runs `systemctl` and returns whether it succeeded.
     fn systemctl(
@@ -11,6 +11,9 @@ pub trait System: Send + Sync + 'static {
         unit: &'static str,
     ) -> impl Future<Output = io::Result<bool>> + Send;
 
+    /// Starts the unit of an app and returns whether it succeeded. Fails if the VPN's unit is off.
+    fn start_app(&self, unit: &'static str) -> impl Future<Output = io::Result<bool>> + Send;
+
     fn find_addresses(&self, host: &str) -> impl Future<Output = io::Result<Vec<IpAddr>>> + Send;
 }
 
@@ -18,13 +21,12 @@ pub struct LocalSystem;
 
 impl System for LocalSystem {
     async fn systemctl(&self, verb: &'static str, unit: &'static str) -> io::Result<bool> {
-        let status = Command::new("systemctl")
-            .args([verb, unit])
-            .kill_on_drop(true)
-            .status()
-            .await?;
+        run_systemctl(&[verb, unit]).await
+    }
 
-        Ok(status.success())
+    async fn start_app(&self, unit: &'static str) -> io::Result<bool> {
+        // ignores requirements because systemd would otherwise start the VPN again without its test
+        run_systemctl(&["start", "--job-mode=ignore-requirements", unit]).await
     }
 
     async fn find_addresses(&self, host: &str) -> io::Result<Vec<IpAddr>> {
@@ -32,4 +34,14 @@ impl System for LocalSystem {
 
         Ok(addresses.map(|address| address.ip()).collect())
     }
+}
+
+async fn run_systemctl(arguments: &[&str]) -> io::Result<bool> {
+    let status = Command::new("systemctl")
+        .args(arguments)
+        .kill_on_drop(true)
+        .status()
+        .await?;
+
+    Ok(status.success())
 }

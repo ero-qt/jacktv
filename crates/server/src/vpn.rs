@@ -13,8 +13,8 @@ use std::{
 };
 
 use crate::private_file;
-pub(crate) use vpn_status::VpnStatus;
-pub(crate) use vpn_test::VpnTest;
+pub(crate) use vpn_status::{Action, Failure, VpnStatus};
+pub(crate) use vpn_test::VPN_UNIT;
 
 /// Path of the WireGuard file in the data folder, as the admin sent it.
 pub const VPN_FILE: &str = "wireguard/wg0.conf";

@@ -1,3 +1,4 @@
+mod apps;
 mod control_server;
 mod server_name;
 mod whoami;
@@ -14,7 +15,7 @@ use tokio::time::{sleep, timeout};
 
 use super::{
     FILE, Tokens,
-    fakes::{Behavior, CONTROL_KEY, FakeVpn, VPN_ADDRESS, ok},
+    fakes::{Behavior, CONTROL_KEY, FakeSystem, VPN_ADDRESS, ok},
 };
 use crate::{Answer, SESSION_COOKIE, Server, send};
 
@@ -24,8 +25,28 @@ const WHOAMI: &str = "GET http://192.0.2.1/whoami HTTP/1.1";
 const PUT_STOPPED: &str = r#"PUT {"status":"stopped"}"#;
 const PUT_RUNNING: &str = r#"PUT {"status":"running"}"#;
 
-const STARTING: [&str; 3] = ["running", "waiting", "waiting"];
-const CONNECTED: &str = "connected";
+const VPN_TEST: [&str; 7] = [
+    STOP,
+    START,
+    WHOAMI,
+    PUT_STOPPED,
+    WHOAMI,
+    PUT_RUNNING,
+    WHOAMI,
+];
+const START_JACKETT: &str = "start jacktv-jackett.service";
+const START_POSTGRES: &str = "start jacktv-postgres.service";
+const START_JACKUI: &str = "start jacktv-jackui.service";
+const HEALTH: &str = "GET /healthz HTTP/1.1";
+const START_APPS: [&str; 4] = [START_JACKETT, START_POSTGRES, START_JACKUI, HEALTH];
+const STOP_APPS: [&str; 3] = [
+    "stop jacktv-jackui.service",
+    "stop jacktv-postgres.service",
+    "stop jacktv-jackett.service",
+];
+
+const STARTING: [&str; 5] = ["running", "waiting", "waiting", "waiting", "waiting"];
+const FINISHED: &str = "finished";
 const START_FAILED: &str = "start_gluetun start_unit: no_connection";
 const SERVER_NOT_FOUND: &str = "start_gluetun look_up_server: server_not_found";
 const NO_PUBLIC_IP: &str = "start_gluetun null: no_public_ip";
@@ -34,13 +55,13 @@ const INTERNAL: &str = "start_gluetun null: internal";
 struct Setup {
     server: Server,
     tokens: Tokens,
-    vpn: FakeVpn,
+    system: FakeSystem,
 }
 
 impl Setup {
     async fn new(behavior: Behavior) -> Self {
         let (server, tokens) = Server::with_admin_and_friend().await;
-        let vpn = FakeVpn::start(behavior).await;
+        let system = FakeSystem::start(behavior).await;
         let vpn_env = format!(
             "HTTP_CONTROL_SERVER_AUTH_DEFAULT_ROLE={{\"auth\":\"apikey\",\"apikey\":\"{CONTROL_KEY}\"}}\n"
         );
@@ -49,7 +70,7 @@ impl Setup {
         let mut setup = Self {
             server,
             tokens,
-            vpn,
+            system,
         };
         setup.start_program();
         setup
@@ -60,16 +81,16 @@ impl Setup {
         if self.server.vpn_dir().exists() {
             fs::remove_dir_all(self.server.vpn_dir()).unwrap();
         }
-        self.vpn = FakeVpn::start(behavior).await;
+        self.system = FakeSystem::start(behavior).await;
         self.start_program();
     }
 
     fn start_program(&mut self) {
-        self.start_program_with(self.vpn.settings(self.server.data_dir.path()));
+        self.start_program_with(self.system.settings(self.server.data_dir.path()));
     }
 
     fn start_program_with(&mut self, settings: Settings) {
-        self.server.app = server::app(settings, self.vpn.clone());
+        self.server.app = server::app(settings, self.system.clone());
     }
 
     async fn save(&self, file: &str) {
@@ -95,11 +116,11 @@ impl Setup {
         serde_json::from_str(&answer.body).unwrap()
     }
 
-    async fn step_states(&self) -> [String; 3] {
+    async fn step_states(&self) -> [String; 5] {
         step_states(&self.status().await)
     }
 
-    /// Waits until the test ends and returns the summary of the last status.
+    /// Waits until the run ends and returns the summary of the last status.
     async fn result(&self) -> String {
         wait_for(async || {
             let status = self.status().await;
@@ -110,7 +131,7 @@ impl Setup {
 
     async fn wait_for_call(&self, call: &str, count: usize) {
         wait_for(async || {
-            let calls = self.vpn.calls();
+            let calls = self.system.calls();
             let matching_calls = calls.iter().filter(|name| *name == call);
             (matching_calls.count() == count).then_some(())
         })
@@ -121,22 +142,27 @@ impl Setup {
         fs::read_to_string(self.server.data_dir.path().join(GLUETUN_FILE)).unwrap()
     }
 
+    /// Checks that the run ended with a stop of the VPN before it started an app.
     fn assert_stopped(&self) {
-        assert_eq!(self.vpn.calls().last().unwrap(), STOP);
+        let calls = self.system.calls();
+        assert_eq!(calls.last().unwrap(), STOP);
+        for call in START_APPS {
+            assert!(!calls.iter().any(|name| name == call), "{call}");
+        }
     }
 }
 
-fn step_states(status: &Value) -> [String; 3] {
-    [0, 1, 2].map(|step| {
+fn step_states(status: &Value) -> [String; 5] {
+    [0, 1, 2, 3, 4].map(|step| {
         let state = &status["steps"][step]["state"];
         state.as_str().unwrap().to_owned()
     })
 }
 
-/// Returns `connected` or the current step with its action. A failed test also has its reason.
+/// Returns `finished` or the current step with its action. A failed run also has its reason.
 fn summarize(status: &Value) -> String {
-    if status["status"] == "connected" {
-        return "connected".to_owned();
+    if status["status"] == FINISHED {
+        return FINISHED.to_owned();
     }
 
     let step = status["steps"]
@@ -164,7 +190,8 @@ async fn wait_for<T>(condition: impl AsyncFn() -> Option<T>) -> T {
         }
     };
 
-    timeout(Duration::from_secs(100), wait).await.unwrap()
+    // longer than `JACKUI_START_LIMIT`
+    timeout(Duration::from_secs(200), wait).await.unwrap()
 }
 
 fn file_with_address() -> String {
@@ -184,32 +211,21 @@ async fn assert_failure(behaviors: impl IntoIterator<Item = Behavior>, failure: 
     }
 }
 
-mod complete_file {
+mod vpn_passed {
     use super::*;
 
     #[tokio::test]
-    async fn connects_vpn() {
+    async fn starts_apps() {
         let setup = Setup::new(Behavior::default()).await;
 
         setup.save(&file_with_address()).await;
 
-        assert_eq!(setup.result().await, CONNECTED);
-        assert_eq!(
-            *setup.vpn.calls(),
-            [
-                STOP,
-                START,
-                WHOAMI,
-                PUT_STOPPED,
-                WHOAMI,
-                PUT_RUNNING,
-                WHOAMI
-            ]
-        );
+        assert_eq!(setup.result().await, FINISHED);
+        assert_eq!(*setup.system.calls(), [&VPN_TEST[..], &START_APPS].concat());
     }
 
     #[tokio::test]
-    async fn shows_results() {
+    async fn shows_all_steps() {
         let setup = Setup::new(Behavior::default()).await;
 
         setup.save(FILE).await;
@@ -223,7 +239,7 @@ mod complete_file {
         assert_eq!(
             status,
             json!({
-                "status": "connected",
+                "status": "finished",
                 "server": "vpn.example.com",
                 "public_ip": "192.0.2.1",
                 "vpn_address": "198.51.100.7",
@@ -231,6 +247,8 @@ mod complete_file {
                     { "name": "start_gluetun", "state": "done", "action": null },
                     { "name": "check_address", "state": "done", "action": null },
                     { "name": "check_kill_switch", "state": "done", "action": null },
+                    { "name": "start_jackett", "state": "done", "action": null },
+                    { "name": "start_jackui", "state": "done", "action": null },
                 ],
             })
         );
@@ -249,7 +267,7 @@ mod no_file {
         assert_eq!(answer.status, StatusCode::NOT_FOUND);
         assert_eq!(answer.headers[header::CACHE_CONTROL], "no-store");
         assert_eq!(answer.body, "");
-        assert!(setup.vpn.calls().is_empty());
+        assert!(setup.system.calls().is_empty());
     }
 }
 
@@ -302,7 +320,7 @@ mod running_test {
         setup.save(file).await;
 
         let mut summaries = Vec::new();
-        while summaries.last().is_none_or(|last| last != CONNECTED) {
+        while summaries.last().is_none_or(|last| last != FINISHED) {
             let summary = summarize(&setup.status().await);
             // the worker may not have started its first action after the save
             if summary != "start_gluetun null" && summaries.last() != Some(&summary) {
@@ -326,7 +344,11 @@ mod running_test {
                 "check_kill_switch request_without_tunnel",
                 "check_kill_switch start_tunnel",
                 "check_kill_switch request_through_vpn",
-                CONNECTED,
+                "start_jackett start_jackett",
+                "start_jackui start_postgres",
+                "start_jackui start_jackui",
+                "start_jackui request_health",
+                FINISHED,
             ]
         );
     }
@@ -347,17 +369,18 @@ mod running_test {
         .await;
         let seconds = async || {
             let status = setup.status().await;
-            [0, 1, 2].map(|step| status["steps"][step]["milliseconds"].as_u64().unwrap() / 1000)
+            [0, 1, 2, 3, 4]
+                .map(|step| status["steps"][step]["milliseconds"].as_u64().unwrap() / 1000)
         };
 
         setup.save(FILE).await;
         setup.wait_for_call(START, 1).await;
         assert_eq!(setup.step_states().await, STARTING);
-        assert_eq!(seconds().await, [2, 0, 0]);
+        assert_eq!(seconds().await, [2, 0, 0, 0, 0]);
 
         setup.result().await;
         sleep(Duration::from_secs(60)).await;
-        assert_eq!(seconds().await, [3, 1, 4]);
+        assert_eq!(seconds().await, [3, 1, 4, 1, 3]);
     }
 
     #[tokio::test]
@@ -375,7 +398,10 @@ mod running_test {
         assert_eq!(status["server"], "vpn.example.com");
         assert_eq!(status["public_ip"], "192.0.2.1");
         assert_eq!(status["vpn_address"], Value::Null);
-        assert_eq!(step_states(&status), ["done", "running", "waiting"]);
+        assert_eq!(
+            step_states(&status),
+            ["done", "running", "waiting", "waiting", "waiting"]
+        );
     }
 }
 
@@ -399,7 +425,7 @@ mod unit_not_starting {
             setup.save(&file_with_address()).await;
 
             assert_eq!(setup.result().await, START_FAILED);
-            assert_eq!(*setup.vpn.calls(), [STOP, START, STOP]);
+            assert_eq!(*setup.system.calls(), [STOP, START, STOP]);
         }
     }
 }
@@ -407,22 +433,32 @@ mod unit_not_starting {
 mod unit_not_stopping {
     use super::*;
 
-    // the VPN could still run with an older file
+    // the VPN and the apps could still run with an older file
     #[tokio::test]
-    async fn fails() {
-        let setup = Setup::new(Behavior {
-            stop: || Ok(false),
-            ..Behavior::default()
-        })
-        .await;
+    async fn stops_apps() {
+        let mut setup = Setup::new(Behavior::default()).await;
 
-        setup.save(&file_with_address()).await;
+        for stop in [(|| Ok(false)) as fn() -> io::Result<bool>, || {
+            Err(io::ErrorKind::NotFound.into())
+        }] {
+            setup
+                .reset(Behavior {
+                    stop,
+                    ..Behavior::default()
+                })
+                .await;
 
-        assert_eq!(
-            setup.result().await,
-            "start_gluetun stop_unit: no_connection"
-        );
-        assert_eq!(*setup.vpn.calls(), [STOP, STOP]);
+            setup.save(&file_with_address()).await;
+
+            assert_eq!(
+                setup.result().await,
+                "start_gluetun stop_unit: no_connection"
+            );
+            assert_eq!(
+                *setup.system.calls(),
+                [&[STOP, STOP][..], &STOP_APPS].concat()
+            );
+        }
     }
 }
 
@@ -434,13 +470,13 @@ mod missing_public_ip {
         let mut setup = Setup::new(Behavior::default()).await;
         setup.start_program_with(Settings {
             public_ip: None,
-            ..setup.vpn.settings(setup.server.data_dir.path())
+            ..setup.system.settings(setup.server.data_dir.path())
         });
 
         setup.save(&file_with_address()).await;
 
         assert_eq!(setup.result().await, NO_PUBLIC_IP);
-        assert_eq!(*setup.vpn.calls(), [STOP]);
+        assert_eq!(*setup.system.calls(), [STOP]);
     }
 }
 
@@ -451,30 +487,20 @@ mod new_file_while_running {
     async fn starts_over() {
         let setup = Setup::new(Behavior::default()).await;
         let new_file = file_with_address().replace("10.0.0.2", "10.0.0.3");
-        setup.vpn.hold_starts();
+        setup.system.hold_starts();
         setup.save(&file_with_address()).await;
         setup.wait_for_call(START, 1).await;
 
         setup.save(&new_file).await;
         assert_eq!(setup.step_states().await, STARTING);
         setup.wait_for_call(START, 2).await;
-        setup.vpn.starts.add_permits(2);
+        setup.system.starts.add_permits(2);
 
-        assert_eq!(setup.result().await, CONNECTED);
+        assert_eq!(setup.result().await, FINISHED);
         assert_eq!(setup.gluetun_file(), new_file);
         assert_eq!(
-            *setup.vpn.calls(),
-            [
-                STOP,
-                START,
-                STOP,
-                START,
-                WHOAMI,
-                PUT_STOPPED,
-                WHOAMI,
-                PUT_RUNNING,
-                WHOAMI
-            ]
+            *setup.system.calls(),
+            [&[STOP, START], &VPN_TEST[..], &START_APPS].concat()
         );
     }
 }
@@ -489,11 +515,15 @@ mod new_file_while_testing {
         // the first test waits for the proxy's response, once before the tunnel stops and once
         // while it's stopped
         for (before_stop, last_call, states) in [
-            (None, WHOAMI, ["done", "running", "waiting"]),
+            (
+                None,
+                WHOAMI,
+                ["done", "running", "waiting", "waiting", "waiting"],
+            ),
             (
                 Some(ok(VPN_ADDRESS)),
                 PUT_STOPPED,
-                ["done", "done", "running"],
+                ["done", "done", "running", "waiting", "waiting"],
             ),
         ] {
             setup
@@ -507,14 +537,14 @@ mod new_file_while_testing {
             setup.wait_for_call(last_call, 1).await;
             assert_eq!(setup.step_states().await, states);
 
-            setup.vpn.hold_starts();
+            setup.system.hold_starts();
             setup.save(&file_with_address()).await;
             setup.wait_for_call(START, 2).await;
 
             assert_eq!(setup.step_states().await, STARTING);
             assert!(
                 setup
-                    .vpn
+                    .system
                     .calls()
                     .ends_with(&[STOP, START].map(str::to_owned))
             );
@@ -538,7 +568,7 @@ mod new_files_at_once {
                 setup.save(&files[2]),
             );
 
-            assert_eq!(setup.result().await, CONNECTED);
+            assert_eq!(setup.result().await, FINISHED);
             let saved = fs::read_to_string(setup.server.vpn_file()).unwrap();
             assert_eq!(setup.gluetun_file(), saved);
         }
@@ -557,7 +587,7 @@ mod blocked_gluetun_file {
         setup.save(&file_with_address()).await;
 
         assert_eq!(setup.result().await, INTERNAL);
-        assert_eq!(*setup.vpn.calls(), [STOP]);
+        assert_eq!(*setup.system.calls(), [STOP]);
     }
 }
 
@@ -571,7 +601,7 @@ mod old_gluetun_file {
         let data_dir = setup.server.data_dir.path().to_owned();
         let without_public_ip = Settings {
             public_ip: None,
-            ..setup.vpn.settings(&data_dir)
+            ..setup.system.settings(&data_dir)
         };
 
         let old_file = data_dir.join(GLUETUN_FILE);
@@ -611,7 +641,7 @@ mod logout_during_test {
     #[tokio::test]
     async fn returns_401() {
         let setup = Setup::new(Behavior::default()).await;
-        setup.vpn.hold_starts();
+        setup.system.hold_starts();
         setup.save(&file_with_address()).await;
 
         let logout = Request::post("/api/logout")
@@ -627,7 +657,7 @@ mod logout_during_test {
         assert_eq!(answer.body, "");
 
         // the test still ends without a session
-        setup.vpn.starts.add_permits(1);
+        setup.system.starts.add_permits(1);
         setup.wait_for_call(WHOAMI, 3).await;
     }
 }
@@ -636,18 +666,19 @@ mod program_restart {
     use super::*;
 
     #[tokio::test]
-    async fn tests_again() {
+    async fn starts_apps_again() {
         let mut setup = Setup::new(Behavior::default()).await;
         setup.save(&file_with_address()).await;
         setup.result().await;
-        setup.vpn.hold_starts();
+        setup.system.hold_starts();
 
         setup.start_program();
 
         assert_eq!(setup.step_states().await, STARTING);
         setup.wait_for_call(START, 2).await;
-        setup.vpn.starts.add_permits(1);
-        assert_eq!(setup.result().await, CONNECTED);
+        setup.system.starts.add_permits(1);
+        assert_eq!(setup.result().await, FINISHED);
+        setup.wait_for_call(START_JACKUI, 2).await;
     }
 }
 
@@ -666,7 +697,7 @@ mod failed_test {
         assert_eq!(setup.result().await, START_FAILED);
         assert_eq!(summarize(&setup.status().await), START_FAILED);
 
-        setup.vpn.hold_starts();
+        setup.system.hold_starts();
         setup.save(&file_with_address()).await;
         assert_eq!(setup.step_states().await, STARTING);
     }
@@ -684,7 +715,10 @@ mod failed_test {
 
         let mut status = setup.status().await;
         assert_eq!(status["status"], "running");
-        assert_eq!(step_states(&status), ["done", "done", "failed"]);
+        assert_eq!(
+            step_states(&status),
+            ["done", "done", "failed", "waiting", "waiting"]
+        );
 
         setup.result().await;
         let steps = status["steps"].take();
@@ -705,7 +739,10 @@ mod failed_test {
         let status = setup.status().await;
         sleep(Duration::from_secs(60)).await;
 
-        assert_eq!(step_states(&status), ["done", "done", "failed"]);
+        assert_eq!(
+            step_states(&status),
+            ["done", "done", "failed", "waiting", "waiting"]
+        );
         assert_eq!(status["vpn_address"], VPN_ADDRESS);
         assert_eq!(setup.status().await, status);
     }
@@ -718,9 +755,9 @@ mod new_file_after_test {
     async fn clears_results() {
         let setup = Setup::new(Behavior::default()).await;
         setup.save(FILE).await;
-        assert_eq!(setup.result().await, CONNECTED);
+        assert_eq!(setup.result().await, FINISHED);
 
-        setup.vpn.hold_starts();
+        setup.system.hold_starts();
         setup.save(&file_with_address()).await;
         setup.wait_for_call(START, 2).await;
 
@@ -728,7 +765,8 @@ mod new_file_after_test {
         assert_eq!(status["server"], "203.0.113.9");
         assert_eq!(status["vpn_address"], Value::Null);
         assert_eq!(step_states(&status), STARTING);
-        assert_eq!(status["steps"][1]["milliseconds"], 0);
-        assert_eq!(status["steps"][2]["milliseconds"], 0);
+        for step in 1..5 {
+            assert_eq!(status["steps"][step]["milliseconds"], 0);
+        }
     }
 }

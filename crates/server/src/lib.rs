@@ -1,9 +1,12 @@
 mod accounts;
+mod apps;
 mod hex;
+mod http;
 mod links;
 mod page;
 mod private_file;
 mod sessions;
+mod setup;
 mod system;
 mod vpn;
 
@@ -35,9 +38,10 @@ pub use links::LINKS_DIR;
 use page::show_file;
 pub use sessions::SESSIONS_FILE;
 use sessions::{SESSION_LENGTH, Sessions};
+use setup::Setup;
 pub use system::{LocalSystem, System};
 pub use vpn::{GLUETUN_FILE, VPN_FILE};
-use vpn::{VpnFile, VpnStatus, VpnTest, missing_keys};
+use vpn::{VpnFile, VpnStatus, missing_keys};
 
 // browsers only store a `__Host-` cookie if it is `Secure`, has the path `/` and doesn't have
 // a domain
@@ -59,7 +63,7 @@ struct Service {
     accounts: Accounts,
     sessions: Sessions,
     vpn_file: VpnFile,
-    vpn_test: VpnTest,
+    setup: Setup,
 }
 
 pub struct Settings {
@@ -68,9 +72,10 @@ pub struct Settings {
     pub public_ip: Option<Ipv4Addr>,
     pub gluetun_control: SocketAddr,
     pub gluetun_proxy: SocketAddr,
+    pub jackui: SocketAddr,
 }
 
-/// Builds the service and starts to test the VPN if the WireGuard file exists.
+/// Builds the service. If the WireGuard file exists, it also tests the VPN and starts the apps.
 ///
 /// # Panics
 ///
@@ -78,7 +83,7 @@ pub struct Settings {
 pub fn app(settings: Settings, system: impl System) -> Router {
     let data_dir = settings.data_dir.clone();
     let service = Service {
-        vpn_test: VpnTest::new(settings, system),
+        setup: Setup::new(settings, system),
         sessions: Sessions::new(&data_dir),
         vpn_file: VpnFile::new(&data_dir),
         accounts: Accounts::new(data_dir),
@@ -92,6 +97,7 @@ pub fn app(settings: Settings, system: impl System) -> Router {
         .route("/me", get(show_account))
         .route("/vpn/file", put(save_vpn_file))
         .route("/vpn/status", get(show_vpn_status))
+        .route("/apps/start", post(start_apps))
         .fallback(|| async { StatusCode::NOT_FOUND })
         .layer(map_response(forbid_caching))
         .with_state(Arc::new(service));
@@ -242,7 +248,7 @@ async fn save_vpn_file(
     run_blocking(move || {
         service.vpn_file.save(&content)?;
         // starts here because this closure still ends if the browser closes the connection
-        service.vpn_test.start();
+        service.setup.start();
         Ok(())
     })
     .await?;
@@ -256,9 +262,22 @@ async fn show_vpn_status(
 ) -> response::Result<(CookieJar, Json<VpnStatus>)> {
     let cookies = visit_as_admin(&service, cookies).await?;
 
-    match service.vpn_test.status() {
+    match service.setup.status() {
         Some(status) => Ok((cookies, Json(status))),
         None => Err((StatusCode::NOT_FOUND, cookies).into()),
+    }
+}
+
+async fn start_apps(
+    State(service): State<Arc<Service>>,
+    cookies: CookieJar,
+) -> response::Result<(StatusCode, CookieJar)> {
+    let cookies = visit_as_admin(&service, cookies).await?;
+
+    if service.setup.start_again() {
+        Ok((StatusCode::NO_CONTENT, cookies))
+    } else {
+        Err((StatusCode::NOT_FOUND, cookies).into())
     }
 }
 

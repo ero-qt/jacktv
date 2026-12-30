@@ -97,6 +97,10 @@ impl Program<'_> {
         self.request(&format!("-T - {URL}/api/vpn/file <<'EOF'\n{content}\nEOF"));
     }
 
+    pub fn start_apps(&self) {
+        self.request(&format!("-X POST {URL}/api/apps/start"));
+    }
+
     pub fn vpn_status(&self) -> String {
         self.request(&format!("{URL}/api/vpn/status"))
     }
