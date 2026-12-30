@@ -17,15 +17,28 @@ jacktv helps you set up your own streaming service on your own server. Its Podma
 | `jacktv-postgres` | JackUI's database |
 | `jacktv-jackett` | Jackett |
 | `jacktv-jackui` | JackUI |
+| `jacktv-caddy` | [Caddy](https://github.com/caddyserver/caddy), serves the setup page over HTTPS |
+| `jacktv` | program behind the setup page |
 
 ## Ports
+
+Caddy listens on all IPv4 addresses of the server:
+
+| Port | Service |
+|---|---|
+| TCP 80 | `/whoami` for the [VPN test](#vpn-test), redirect to HTTPS for all other addresses |
+| TCP 443 | setup page |
+| UDP 443 | setup page over HTTP/3 |
+
+TCP ports 80 and 443 have to be reachable from the internet. The other services only listen on `127.0.0.1`:
 
 | Port on `127.0.0.1` | Service |
 |---|---|
 | 8000 | Gluetun's control server |
-| 8080 | setup page |
 | 8888 | HTTP proxy into the tunnel |
 | 8989 | JackUI |
+
+`jacktv` doesn't use a port. It listens on the Unix socket `/run/jacktv-socket/jacktv.sock`, which only root, the user `jacktv` and Caddy can connect to. `jacktv` replaces the socket each time it starts, so Caddy's requests go to the `jacktv` that started last.
 
 ## Systems
 
@@ -55,6 +68,15 @@ Save the WireGuard config of your VPN provider as `/var/lib/jacktv/wireguard/wg0
 
 Gluetun uses `gluetun.conf` instead of `wg0.conf` if both exist in the folder. `jacktv` writes `gluetun.conf` for each [VPN test](#vpn-test), so restart `jacktv` after you change `wg0.conf` yourself. `Endpoint` only has to be an IP address if you start the units without `jacktv` and `gluetun.conf` doesn't exist.
 
+Set `JACKTV_PUBLIC_IP` to your server's public IPv4 address:
+
+```sh
+sudo install -d /etc/jacktv
+echo 'JACKTV_PUBLIC_IP=203.0.113.5' | sudo tee /etc/jacktv/env > /dev/null
+```
+
+Restart `jacktv` and `jacktv-caddy` after you change the address because they only read it when they start.
+
 ### Jackett's API key
 
 ```sh
@@ -76,7 +98,8 @@ sudo podman volume rm jacktv-jackett
 
 ```sh
 sudo install -d /etc/containers/systemd
-sudo install -m 644 deploy/jacktv* /etc/containers/systemd
+sudo install -m 644 deploy/*.container deploy/jacktv.network deploy/jacktv.pod /etc/containers/systemd
+sudo install -m 644 deploy/jacktv-vpn-rules.txt deploy/Caddyfile /etc/containers/systemd
 sudo install -m 644 deploy/50-jacktv.rules /etc/polkit-1/rules.d
 sudo systemctl daemon-reload
 # pulls the images first because systemd gives each unit 90 seconds to start
@@ -94,7 +117,9 @@ sudo systemctl stop jacktv-vpn                     # stops the VPN and the apps
 sudo systemctl start jacktv-jackett jacktv-jackui  # starts the VPN and the apps without the VPN test
 ```
 
-The units don't start at boot. `jacktv` starts the VPN and the apps again after you stop them because its [VPN checks](#vpn-checks) fail then. Stop `jacktv` first if you want them to stay off.
+Only `jacktv` and `jacktv-caddy` start at boot. `jacktv` then tests the VPN and starts the apps. The setup page stays reachable while the VPN is off.
+
+`jacktv` also starts the VPN and the apps again after you stop them because its [VPN checks](#vpn-checks) fail then. Stop `jacktv` first if you want them to stay off.
 
 ## Setup page
 
@@ -113,17 +138,20 @@ sudo useradd --system jacktv
 sudo chown -R jacktv: /var/lib/jacktv
 ```
 
-Create the folder for the [log files](#log-files), which only root and `jacktv` can read:
+Create the folder for the [log files](#log-files) and the folder for [`jacktv`'s socket](#ports). Caddy needs the folder for the socket before it starts:
 
 ```sh
 sudo install -m 644 deploy/50-jacktv.conf /etc/tmpfiles.d
 sudo systemd-tmpfiles --create 50-jacktv.conf
 ```
 
-Run `jacktv` as this user with your server's public IPv4 address:
+Start Caddy before `jacktv` because the [VPN test](#vpn-test) needs `/whoami`:
 
 ```sh
-sudo -u jacktv JACKTV_PUBLIC_IP=203.0.113.5 /usr/local/bin/jacktv
+sudo install -m 644 deploy/jacktv.service /etc/systemd/system
+sudo systemctl daemon-reload
+sudo systemctl start jacktv-caddy
+sudo systemctl enable --now jacktv
 ```
 
 Create a link as the user `jacktv`:
@@ -133,13 +161,13 @@ sudo -u jacktv sh <<'EOF'
 code=$(od -An -v -N32 -tx1 /dev/urandom | tr -d ' \n')
 install -d -m 700 /var/lib/jacktv/links
 touch "/var/lib/jacktv/links/$(printf %s "$code" | sha256sum | cut -d ' ' -f 1)"
-echo "http://127.0.0.1:8080/#$code"
+echo "https://203.0.113.5/#$code"
 EOF
 ```
 
 Anyone who has the link can create the account, so keep it secret until you've used it. Creating the account also logs you in.
 
-Open `http://127.0.0.1:8080` without a code to log in again. The setup page shows `Login failed` if your browser doesn't save its `Secure` cookie on an `http://` address. Names are case-sensitive. A session ends when you log out or about 30 days after your last visit.
+Open `https://203.0.113.5` without a code to log in again. Names are case-sensitive. A session ends when you log out or about 30 days after your last visit.
 
 | File in `/var/lib/jacktv` | Content |
 |---|---|
@@ -165,6 +193,19 @@ Open `http://127.0.0.1:8080` without a code to log in again. The setup page show
 
 The `POST` bodies are JSON. If a value in the body is missing or isn't text, the address returns status 422 without a body. The `/api` addresses return status 500 when `jacktv` can't read or write its files.
 
+### Certificate
+
+Caddy gets a certificate for `JACKTV_PUBLIC_IP` from [Let's Encrypt](https://letsencrypt.org). It's valid for about 6 days. Caddy [renews it automatically](https://caddyserver.com/docs/automatic-https). Let's Encrypt has to reach the server on port 80 or 443 each time.
+
+- `jacktv-caddy` doesn't start if `JACKTV_PUBLIC_IP` isn't an IPv4 address.
+- `jacktv-caddy` tries to start again every 5 seconds after an error, for example while another program uses port 80.
+- Browsers can't open the setup page if `JACKTV_PUBLIC_IP` is another server's address because Caddy doesn't get a certificate then.
+- The certificates are in the volume `jacktv-caddy`.
+
+```sh
+journalctl --unit jacktv-caddy  # shows why Caddy didn't get a certificate
+```
+
 ### VPN test
 
 `jacktv` tests the VPN each time an admin saves a WireGuard file. It also tests the VPN when it starts if there is a file already. The test stops and starts `jacktv-vpn`, which stops the apps too. The apps only start again after the VPN has passed the test.
@@ -179,7 +220,7 @@ The setup page shows the current action, the result and the time of each step.
 
 `jacktv` starts the apps with `systemctl start --job-mode=ignore-requirements`, so an app doesn't start if `jacktv-vpn` has stopped since the test. Without this option, systemd would start `jacktv-vpn` again without a test.
 
-`/whoami` has to return the IPv4 address that a request came from, as plain text without a line break. `jacktv` doesn't serve this address. If one of the first 3 steps fails, `jacktv` stops `jacktv-vpn` and shows the cause on the setup page. If an app doesn't start, `jacktv` stops the apps but not `jacktv-vpn`. `Try again` on the setup page repeats all steps after any failed run.
+`/whoami` has to return the IPv4 address that a request came from, as plain text without a line break. Caddy serves it on port 80. If one of the first 3 steps fails, `jacktv` stops `jacktv-vpn` and shows the cause on the setup page. If an app doesn't start, `jacktv` stops the apps but not `jacktv-vpn`. `Try again` on the setup page repeats all steps after any failed run.
 
 `GET /api/vpn/status` returns this JSON:
 
@@ -279,7 +320,7 @@ The status is then `failed` at the step `check_address`. `jacktv` runs all steps
 
 ### Log files
 
-Each unit writes its last 100 log lines to `/run/jacktv` when it stops, so `jacktv` doesn't need access to the journal. The folder is empty after a reboot.
+Each unit writes its last 100 log lines to `/run/jacktv` when it stops, so `jacktv` doesn't need access to the journal. Only root and `jacktv` can open the folder. Its files are gone after a reboot.
 
 | File in `/run/jacktv` | Content |
 |---|---|
@@ -298,7 +339,7 @@ just test            # tests the setup page
 just test debian_13  # builds jacktv and tests it with the units in containers, also works with ubuntu_26_04
 ```
 
-The container tests need the `podman` command, the `wireguard` kernel module and Podman's socket in `DOCKER_HOST`, like `unix:///run/user/1000/podman/podman.sock`. They run one at a time. Set `RUST_TEST_THREADS=4` to run 4 at once, each one needs about 1.2 GB of memory.
+The container tests need the `podman` command, the `wireguard` kernel module and Podman's socket in `DOCKER_HOST`, like `unix:///run/user/1000/podman/podman.sock`. The tests get their certificates from [Pebble](https://github.com/letsencrypt/pebble) instead of Let's Encrypt. They run one at a time. Set `RUST_TEST_THREADS=4` to run 4 at once, each one needs about 1.2 GB of memory.
 
 ## License
 

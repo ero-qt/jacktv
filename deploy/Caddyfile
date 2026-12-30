@@ -1,0 +1,35 @@
+{
+	admin off
+	log {
+		# leaves out failed requests because Caddy logs them with the path and the visitor's address
+		exclude http.log.error http.handlers.reverse_proxy
+	}
+	# only listens on IPv4. 127.0.0.1 comes first because Caddy also uses the first address to
+	# answer Let's Encrypt's validation requests and doesn't accept the prefix `tcp4/` for that
+	default_bind 127.0.0.1 tcp4/0.0.0.0
+	# uses this address's certificate when a browser doesn't send a server name because Caddy can't
+	# find the certificate by the server's own address behind NAT
+	default_sni {$JACKTV_PUBLIC_IP}
+}
+
+https://{$JACKTV_PUBLIC_IP} {
+	tls {
+		issuer acme {
+			# uses this profile because Let's Encrypt only has certificates for addresses in it
+			profile shortlived
+		}
+	}
+
+	reverse_proxy unix//run/jacktv-socket/jacktv.sock
+}
+
+http://{$JACKTV_PUBLIC_IP} {
+	# uses 2 `handle` blocks because Caddy would otherwise run `redir` before `respond`
+	handle /whoami {
+		respond "{remote_host}"
+	}
+
+	handle {
+		redir https://{host}{uri} 308
+	}
+}

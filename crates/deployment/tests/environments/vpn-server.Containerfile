@@ -5,4 +5,4 @@ RUN apt-get update \
         iproute2 nftables python3 wireguard-tools \
     && rm -rf /var/lib/apt/lists/*
 
-COPY vpn-server.nft echo-server.py /etc/jacktv-test/
+COPY vpn-server.nft echo-server.py forwarded-for-server.py /etc/jacktv-test/

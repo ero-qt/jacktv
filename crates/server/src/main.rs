@@ -1,15 +1,18 @@
 use std::{
-    env, io,
+    env,
+    fs::{self, Permissions},
+    io::{self, ErrorKind},
     net::{Ipv4Addr, SocketAddr},
+    os::unix::fs::PermissionsExt,
     path::PathBuf,
 };
 
 use server::{LocalSystem, Settings};
-use tokio::net::TcpListener;
+use tokio::net::UnixListener;
 
 const DATA_DIR: &str = "/var/lib/jacktv";
 const LOG_DIR: &str = "/run/jacktv";
-const PORT: u16 = 8080;
+const SOCKET: &str = "/run/jacktv-socket/jacktv.sock";
 const GLUETUN_CONTROL_PORT: u16 = 8000;
 const GLUETUN_PROXY_PORT: u16 = 8888;
 const JACKUI_PORT: u16 = 8989;
@@ -31,7 +34,20 @@ async fn main() -> io::Result<()> {
         gluetun_proxy: SocketAddr::from((Ipv4Addr::LOCALHOST, GLUETUN_PROXY_PORT)),
         jackui: SocketAddr::from((Ipv4Addr::LOCALHOST, JACKUI_PORT)),
     };
-    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, PORT)).await?;
 
-    axum::serve(listener, server::app(settings, LocalSystem)).await
+    axum::serve(listen()?, server::app(settings, LocalSystem)).await
+}
+
+fn listen() -> io::Result<UnixListener> {
+    // removes the socket of the last run because `bind` fails if the file exists
+    match fs::remove_file(SOCKET) {
+        Err(error) if error.kind() != ErrorKind::NotFound => return Err(error),
+        _ => {}
+    }
+
+    let listener = UnixListener::bind(SOCKET)?;
+    // lets Caddy connect through the group `root` because its container runs without capabilities
+    fs::set_permissions(SOCKET, Permissions::from_mode(0o660))?;
+
+    Ok(listener)
 }

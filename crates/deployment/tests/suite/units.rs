@@ -26,3 +26,21 @@ fn nothing_starts_after_daemon_reload() {
     }
     assert_eq!(environment.containers(), Vec::<String>::new());
 }
+
+#[test]
+fn systemd_accepts_page_units() {
+    let environment = Environment::boot(&IMAGE);
+
+    // creates the program because systemd-analyze looks for the file in `ExecStart`
+    environment.run_ok(
+        "set -e
+         install -m 755 /dev/null /usr/local/bin/jacktv
+         install -m 644 /etc/containers/systemd/jacktv.service /etc/systemd/system",
+    );
+
+    let findings = environment.run_ok(
+        "systemd-analyze verify /run/systemd/generator/jacktv-caddy.service \
+         /etc/systemd/system/jacktv.service 2>&1",
+    );
+    assert_eq!(findings, "");
+}

@@ -12,8 +12,8 @@ use testcontainers::{
 };
 
 use super::{
-    NETWORK, Output, random_secret, read_address, read_unit_values, repo_path, run, run_ok,
-    vpn_server::VpnServer, wait_until,
+    NETWORK, Output, public_page::read_caddyfile_with_pebble, random_secret, read_address,
+    read_unit_values, repo_path, run, run_ok, vpn_server::VpnServer, wait_until,
 };
 
 // only lets 1 environment pull at a time because all environments share the volume with the images
@@ -74,6 +74,10 @@ impl Environment {
                 "/var/lib/shared-images",
             ))
             .with_copy_to("/etc/containers/systemd", repo_path("deploy"))
+            .with_copy_to(
+                "/etc/containers/systemd/Caddyfile",
+                read_caddyfile_with_pebble(),
+            )
             .with_copy_to(settings_file("vpn.env"), vpn_env)
             .with_copy_to(settings_file("postgres.env"), postgres_env)
             .with_copy_to(settings_file("jackui.env"), jackui_env)
@@ -98,6 +102,8 @@ impl Environment {
         };
         environment.run_ok("chmod 700 /var/lib/jacktv");
         environment.wait_for_systemd();
+        // stops Caddy's restarts because Caddy can't start without `/etc/jacktv/env`
+        environment.run_ok("systemctl stop jacktv-caddy; systemctl reset-failed");
         environment.occupy_root_cgroup();
         environment.start_leak_counter();
         environment.pull_missing_images();
@@ -117,7 +123,8 @@ impl Environment {
         run_ok(&self.container, command)
     }
 
-    /// Adds the user `jacktv`, its folder for logs and the polkit rule that lets it start the units.
+    /// Adds the user `jacktv`, its folders in `/run` and the polkit rule that lets it start the
+    /// units.
     pub fn add_jacktv_user(&self) {
         self.run_ok(
             "useradd --system jacktv
@@ -146,7 +153,7 @@ impl Environment {
             .collect()
     }
 
-    fn wait_for_systemd(&self) {
+    pub(super) fn wait_for_systemd(&self) {
         wait_until("systemd boots", Duration::from_secs(60), || {
             let output = self.run("systemctl is-system-running --wait");
 
@@ -157,7 +164,7 @@ impl Environment {
 
     // keeps a process in the root cgroup because Podman turns on the controllers that root-slice.conf
     // disables whenever the root cgroup is empty
-    fn occupy_root_cgroup(&self) {
+    pub(super) fn occupy_root_cgroup(&self) {
         self.run_ok("sleep infinity > /dev/null 2>&1 &");
     }
 

@@ -1,22 +1,34 @@
 use std::time::Duration;
 
-use deployment::{EXIT_ADDRESS, Environment, JACKUI_URL, Program, wait_until};
+use deployment::{
+    EXIT_ADDRESS, Environment, JACKUI_URL, PROGRAM_SOCKET, PROGRAM_URL, Program, wait_until,
+};
 use serde_json::{Value, json};
 
 use super::IMAGE;
 
 const SERVER_NAME: &str = "vpn.example.com";
-const APP_UNITS: [&str; 3] = ["jacktv-jackett", "jacktv-postgres", "jacktv-jackui"];
+pub(super) const APP_UNITS: [&str; 3] = ["jacktv-jackett", "jacktv-postgres", "jacktv-jackui"];
 
 fn read_status(program: &Program) -> Value {
     serde_json::from_str(&program.vpn_status()).unwrap()
 }
 
-fn wait_for_result(program: &Program) -> Value {
+pub(super) fn wait_for_result(program: &Program) -> Value {
     let mut status = Value::Null;
     wait_until("the run ends", Duration::from_secs(480), || {
         status = read_status(program);
         status["status"] != "running"
+    });
+
+    status
+}
+
+pub(super) fn wait_for_status(program: &Program, expected: &str) -> Value {
+    let mut status = Value::Null;
+    wait_until(expected, Duration::from_secs(200), || {
+        status = read_status(program);
+        status["status"] == expected
     });
 
     status
@@ -43,6 +55,68 @@ fn replace_systemctl(environment: &Environment, script: &str) {
         "cat > /usr/local/bin/systemctl <<'EOF'\n#!/bin/sh\n{script}EOF\n\
          chmod 755 /usr/local/bin/systemctl"
     ));
+}
+
+mod other_user {
+    use super::*;
+
+    #[test]
+    fn cannot_connect() {
+        let environment = Environment::boot_with_program(&IMAGE);
+        let _program = environment.start_program();
+
+        let response = environment.run_as(
+            "nobody",
+            &format!("curl -sS --unix-socket {PROGRAM_SOCKET} {PROGRAM_URL}"),
+        );
+
+        // expects 7 because curl returns it for a failed connection
+        assert_eq!(response.status, 7, "{}", response.stdout);
+    }
+}
+
+mod apps {
+    use super::*;
+
+    #[test]
+    fn cannot_see_socket() {
+        let environment = Environment::boot_with_program(&IMAGE);
+        let program = environment.start_program();
+        program.save_vpn_file(&environment.vpn_server.client_config());
+        assert_eq!(wait_for_result(&program)["status"], "finished");
+
+        for container in APP_UNITS.into_iter().chain(["jacktv-vpn"]) {
+            let root = format!("/proc/{}/root", environment.main_process(container));
+
+            environment.run_ok(&format!(
+                "test -d {root}/run && ! test -e {root}{PROGRAM_SOCKET}"
+            ));
+        }
+    }
+}
+
+mod second_program {
+    use super::*;
+
+    #[test]
+    fn replaces_socket() {
+        let environment = Environment::boot_with_program(&IMAGE);
+        let _program = environment.start_program();
+        let read_socket = || environment.run(&format!("stat -c %i:%Z {PROGRAM_SOCKET}"));
+        let first_socket = read_socket().stdout;
+
+        environment.run_program_as_unit("jacktv-second");
+        wait_until("the socket is new", Duration::from_secs(30), || {
+            let socket = read_socket();
+            socket.status == 0 && socket.stdout != first_socket
+        });
+        environment.run_ok("systemctl stop jacktv");
+
+        environment.run_ok(&format!(
+            "curl -fsS --retry 5 --retry-all-errors --unix-socket {PROGRAM_SOCKET} -o /dev/null \
+             {PROGRAM_URL}"
+        ));
+    }
 }
 
 mod vpn_file {
@@ -170,16 +244,6 @@ esac
 
 mod vpn_gone_after_setup {
     use super::*;
-
-    fn wait_for_status(program: &Program, expected: &str) -> Value {
-        let mut status = Value::Null;
-        wait_until(expected, Duration::from_secs(200), || {
-            status = read_status(program);
-            status["status"] == expected
-        });
-
-        status
-    }
 
     #[test]
     fn stops_apps_until_vpn_works() {

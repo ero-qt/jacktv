@@ -1,3 +1,4 @@
+mod https;
 mod isolation;
 mod jackett_key;
 mod logs;

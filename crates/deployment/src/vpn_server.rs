@@ -2,7 +2,7 @@ use std::sync::LazyLock;
 
 use testcontainers::{Container, GenericImage, ImageExt, runners::SyncRunner};
 
-use super::{NETWORK, build_image, read_address, read_unit_values, run_ok};
+use super::{NETWORK, build_image, read_address, read_unit_values, run, run_ok};
 
 pub const ECHO_PORT: u16 = 18080;
 pub const WIREGUARD_PORT: u16 = 51820;
@@ -20,18 +20,33 @@ static IMAGE: LazyLock<GenericImage> = LazyLock::new(|| build_image("vpn-server.
 ///
 /// The HTTP server is reachable from the bridge too, so a request shows which way it took.
 pub struct VpnServer {
-    container: Container<GenericImage>,
+    pub(super) container: Container<GenericImage>,
     pub address: String,
 }
 
 /// Starts an HTTP server at the address of an environment. It returns the address of each client.
 pub(crate) fn start_whoami_server(environment: &str) -> Container<GenericImage> {
+    start_server(environment, echo_command(WHOAMI_PORT))
+}
+
+/// Starts an HTTP server on `127.0.0.1:8080` of an environment. It returns the `X-Forwarded-For`
+/// headers of each request.
+pub(crate) fn start_forwarded_for_server(environment: &str) -> Container<GenericImage> {
+    let command = ["python3", "/etc/jacktv-test/forwarded-for-server.py"];
+
+    start_server(environment, command)
+}
+
+fn start_server(
+    environment: &str,
+    command: impl IntoIterator<Item = impl Into<String>>,
+) -> Container<GenericImage> {
     IMAGE
         .clone()
         .with_network(format!("container:{environment}"))
-        .with_cmd(echo_command(WHOAMI_PORT))
+        .with_cmd(command)
         .start()
-        .expect("the whoami server should start")
+        .expect("the HTTP server should start")
 }
 
 fn echo_command(port: u16) -> [String; 3] {
@@ -72,6 +87,37 @@ impl VpnServer {
         server.start_wireguard();
 
         server
+    }
+
+    /// Sends a `GET` request with the header `header_name: header_value` from the VPN server and
+    /// returns the body.
+    pub fn request(&self, url: &str, (header_name, header_value): (&str, &str)) -> String {
+        // accepts any certificate because this server doesn't have the root certificate
+        let output = run(
+            &self.container,
+            &format!(
+                "python3 -c '
+import ssl, sys, urllib.request
+request = urllib.request.Request(sys.argv[1], headers={{sys.argv[2]: sys.argv[3]}})
+context = ssl.create_default_context()
+context.check_hostname = False
+context.verify_mode = ssl.CERT_NONE
+print(urllib.request.urlopen(request, timeout=10, context=context).read().decode(), end=\"\")
+' '{url}' '{header_name}' '{header_value}'"
+            ),
+        );
+        assert_eq!(output.status, 0, "{url}: {}", output.stderr);
+
+        output.stdout
+    }
+
+    /// Rejects the connections from this server and Pebble to a port of other servers.
+    pub fn block_port(&self, port: u16) {
+        self.run_ok(&format!(
+            "nft 'add table ip blocked
+             add chain ip blocked output {{ type filter hook output priority filter; }}
+             add rule ip blocked output tcp dport {port} reject with tcp reset'"
+        ));
     }
 
     pub fn echo_url(&self) -> String {

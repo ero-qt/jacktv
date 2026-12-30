@@ -10,7 +10,7 @@ RUN apt-get update \
 COPY storage.conf /etc/containers/storage.conf
 COPY containers.conf /etc/containers/containers.conf
 COPY root-slice.conf /etc/systemd/system/-.slice.d/root-slice.conf
-COPY leak-counter.nft /etc/jacktv-test/leak-counter.nft
+COPY leak-counter.nft public-address.nft /etc/jacktv-test/
 
 VOLUME /var/lib/containers
 STOPSIGNAL SIGRTMIN+3

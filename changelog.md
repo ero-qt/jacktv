@@ -9,7 +9,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/2.0.0/),
 ### Added
 
 - Added Podman Quadlet units that run JackUI, Jackett and Postgres behind a WireGuard VPN.
-- Added the `jacktv` program that serves the setup page on `127.0.0.1:8080`, where a one-time link creates an account.
+- Added the `jacktv` program that serves the setup page, where a one-time link creates an account.
+- Added HTTPS for the setup page at the server's public IPv4 address. The unit `jacktv-caddy` gets the certificate from Let's Encrypt.
+- Added `jacktv.service`, which starts `jacktv` at boot.
+- Added `/etc/jacktv/env`, which `jacktv` and `jacktv-caddy` read `JACKTV_PUBLIC_IP` from.
+- Added `/whoami` on port 80, which returns the address that a request came from.
 - Added login and logout to the setup page. A session ends about 30 days after the last visit.
 - Added a form for the VPN's WireGuard file to the setup page. Only admins can add the file.
 - Added a VPN test to the setup page. After the file is saved, `jacktv` connects the VPN and checks that the VPN hides the server's address and that the kill switch blocks traffic without the tunnel. The page shows the current action, the result and the time of each step.

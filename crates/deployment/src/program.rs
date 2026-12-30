@@ -8,14 +8,21 @@ use super::{
     wait_until,
 };
 
-const PROGRAM: &str = "/usr/local/bin/jacktv";
-const URL: &str = "http://127.0.0.1:8080";
+pub(crate) const PROGRAM: &str = "/usr/local/bin/jacktv";
+pub const PROGRAM_SOCKET: &str = "/run/jacktv-socket/jacktv.sock";
+pub const PROGRAM_URL: &str = "http://localhost";
+
+pub const ADMIN_NAME: &str = "ada";
+pub const ADMIN_PASSWORD: &str = "long enough password";
 
 /// The running `jacktv` program and the session of its admin.
 pub struct Program<'a> {
-    environment: &'a Environment,
-    cookie: String,
-    _whoami_server: Container<GenericImage>,
+    pub(super) environment: &'a Environment,
+    pub(super) url: String,
+    pub(super) curl_options: String,
+    pub(super) cookie: String,
+    // keeps the container running because it stops when the value is dropped
+    pub(super) _whoami_server_or_pebble: Container<GenericImage>,
 }
 
 impl Environment {
@@ -38,40 +45,62 @@ impl Environment {
     /// Starts `jacktv` as its own user and creates the admin.
     pub fn start_program(&self) -> Program<'_> {
         let whoami_server = start_whoami_server(self.container.id());
-        self.run_ok(&format!(
-            "ip route add {EXIT_ADDRESS} via {}",
-            self.vpn_server.address
-        ));
+        self.route_exit_address();
 
-        // starts the program through `ld.so` because a build from NixOS has another loader path
-        self.run_ok(&format!(
-            "systemd-run --unit jacktv --uid jacktv --setenv JACKTV_PUBLIC_IP={} \
-             /usr/bin/ld.so {PROGRAM}",
-            self.address()
-        ));
-        wait_until("jacktv answers", Duration::from_secs(30), || {
-            self.run(&format!("curl -fsS -o /dev/null {URL}")).status == 0
-        });
+        self.run_program_as_unit("jacktv");
+        self.wait_for_program();
+        let curl_options = format!("--unix-socket {PROGRAM_SOCKET}");
 
         Program {
             environment: self,
-            cookie: self.create_admin(),
-            _whoami_server: whoami_server,
+            url: PROGRAM_URL.to_owned(),
+            cookie: self.create_admin(PROGRAM_URL, &curl_options),
+            curl_options,
+            _whoami_server_or_pebble: whoami_server,
         }
+    }
+
+    /// Runs `jacktv` as its own user in a temporary unit.
+    pub fn run_program_as_unit(&self, unit: &str) {
+        // starts the program through `ld.so` because a build from NixOS has another loader path
+        self.run_ok(&format!(
+            "systemd-run --unit {unit} --uid jacktv --setenv JACKTV_PUBLIC_IP={} \
+             /usr/bin/ld.so {PROGRAM}",
+            self.address()
+        ));
+    }
+
+    /// Sends the replies to requests from the VPN back through the VPN server.
+    pub(crate) fn route_exit_address(&self) {
+        self.run_ok(&format!(
+            "ip route replace {EXIT_ADDRESS} via {}",
+            self.vpn_server.address
+        ));
+    }
+
+    pub(crate) fn wait_for_program(&self) {
+        wait_until("jacktv answers", Duration::from_secs(30), || {
+            self.run(&format!(
+                "curl -fsS --unix-socket {PROGRAM_SOCKET} -o /dev/null {PROGRAM_URL}"
+            ))
+            .status
+                == 0
+        });
     }
 
     pub fn program_log(&self) -> String {
         self.run_ok("journalctl --no-pager --unit jacktv")
     }
 
-    fn create_admin(&self) -> String {
+    /// Creates the admin with a one-time link and returns the cookie of its session.
+    pub(crate) fn create_admin(&self, url: &str, curl_options: &str) -> String {
         let headers = self.run_ok(&format!(
             "set -e
              install -d -o jacktv /var/lib/jacktv/links
              touch /var/lib/jacktv/links/$(printf code | sha256sum | cut -d ' ' -f 1)
-             curl -fsS -o /dev/null -D - -H 'Content-Type: application/json' \
-                 -d '{{\"code\":\"code\",\"name\":\"ada\",\"password\":\"long enough password\"}}' \
-                 {URL}/api/accounts"
+             curl -fsS {curl_options} -o /dev/null -D - -H 'Content-Type: application/json' \
+                 -d '{{\"code\":\"code\",\"name\":\"{ADMIN_NAME}\",\"password\":\"{ADMIN_PASSWORD}\"}}' \
+                 {url}/api/accounts"
         ));
 
         headers
@@ -94,26 +123,30 @@ fn build_program() {
 
 impl Program<'_> {
     pub fn save_vpn_file(&self, content: &str) {
-        self.request(&format!("-T - {URL}/api/vpn/file <<'EOF'\n{content}\nEOF"));
+        self.request(&format!(
+            "-T - {}/api/vpn/file <<'EOF'\n{content}\nEOF",
+            self.url
+        ));
     }
 
     pub fn start_apps(&self) {
-        self.request(&format!("-X POST {URL}/api/apps/start"));
+        self.request(&format!("-X POST {}/api/apps/start", self.url));
     }
 
     pub fn vpn_status(&self) -> String {
-        self.request(&format!("{URL}/api/vpn/status"))
+        self.request(&format!("{}/api/vpn/status", self.url))
     }
 
     pub fn report(&self) -> String {
-        self.request(&format!("{URL}/api/vpn/report"))
+        self.request(&format!("{}/api/vpn/report", self.url))
     }
 
-    // sends the cookie by hand because curl doesn't send `Secure` cookies to an `http://` address
+    // sends the cookie by hand because curl doesn't send `Secure` cookies to the `http://` address
+    // of `start_program`
     fn request(&self, arguments: &str) -> String {
         self.environment.run_ok(&format!(
-            "curl -fsS -H 'Cookie: {}' {arguments}",
-            self.cookie
+            "curl -fsS {} -H 'Cookie: {}' {arguments}",
+            self.curl_options, self.cookie
         ))
     }
 }

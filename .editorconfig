@@ -17,6 +17,10 @@ max_line_length = 100
 indent_size = 2
 tab_width   = 2
 
+# Caddyfile, formatted like `caddy fmt`
+[Caddyfile]
+indent_style = tab
+
 # Markdown files
 [*.md]
 indent_size              = 2
