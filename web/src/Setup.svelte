@@ -6,7 +6,7 @@
   import VpnForm from './VpnForm.svelte';
   import { checkLink, readAccount } from './account';
   import type { RequestFailure } from './request';
-  import { findVpnFile, type FindResult } from './vpn';
+  import { readVpnStatus, type VpnFailure, type VpnStep } from './vpn';
 
   interface Message {
     title: string;
@@ -17,7 +17,7 @@
     | 'account-form'
     | 'login-form'
     | 'vpn-form'
-    | 'vpn-saved'
+    | 'vpn-connected'
     | { friendName: string }
     | { message: Message };
 
@@ -41,16 +41,20 @@
   let screen = $state<Screen>();
   const loggedIn = $derived(
     screen === 'vpn-form' ||
-      screen === 'vpn-saved' ||
+      screen === 'vpn-connected' ||
       (typeof screen === 'object' && 'friendName' in screen),
   );
-  const finished = $derived(screen === 'vpn-saved' ? 2 : loggedIn ? 1 : 0);
-
-  const vpnScreens: Record<FindResult, Screen> = {
-    saved: 'vpn-saved',
-    not_saved: 'vpn-form',
-    logged_out: 'login-form',
-  };
+  let vpnStatus = $state<VpnStep | VpnFailure>();
+  // counts the account, the saved file, the connection and the test
+  const finished = $derived.by(() => {
+    if (screen === 'vpn-connected') {
+      return 4;
+    }
+    if (screen === 'vpn-form' && typeof vpnStatus === 'string') {
+      return vpnStatus === 'testing' ? 3 : 2;
+    }
+    return loggedIn ? 1 : 0;
+  });
 
   if (code) {
     checkLink(code).then(
@@ -67,12 +71,25 @@
       if (!account) {
         screen = withoutSession;
       } else if (account.admin) {
-        screen = vpnScreens[await findVpnFile()];
+        await showVpn();
       } else {
         screen = { friendName: account.name };
       }
     } catch (failure) {
       showFailure(failure as RequestFailure);
+    }
+  }
+
+  async function showVpn() {
+    const result = await readVpnStatus();
+
+    if (result === 'logged_out') {
+      screen = 'login-form';
+    } else if (result === 'connected') {
+      screen = 'vpn-connected';
+    } else {
+      vpnStatus = result === 'not_saved' ? undefined : result;
+      screen = 'vpn-form';
     }
   }
 
@@ -111,12 +128,13 @@
       />
     {:else if screen === 'vpn-form'}
       <VpnForm
-        onsaved={() => (screen = 'vpn-saved')}
+        bind:status={vpnStatus}
+        onconnected={() => (screen = 'vpn-connected')}
         onloggedout={() => (screen = 'login-form')}
         onfailed={showFailure}
       />
-    {:else if screen === 'vpn-saved'}
-      <h1 class="font-title text-title text-balance">VPN file saved</h1>
+    {:else if screen === 'vpn-connected'}
+      <h1 class="font-title text-title text-balance">VPN connected</h1>
     {:else if screen && 'friendName' in screen}
       <h1 class="font-title text-title text-balance wrap-anywhere">
         Logged in as {screen.friendName}

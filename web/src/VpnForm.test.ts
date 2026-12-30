@@ -2,9 +2,10 @@ import { fireEvent, render, screen, waitFor } from '@testing-library/svelte';
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 
 import VpnForm from './VpnForm.svelte';
+import type { VpnFailure, VpnStep } from './vpn';
 
 const fetch = vi.fn<typeof globalThis.fetch>();
-const onsaved = vi.fn();
+const onconnected = vi.fn();
 const onloggedout = vi.fn();
 const onfailed = vi.fn();
 
@@ -14,6 +15,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  vi.useRealTimers();
   vi.unstubAllGlobals();
 });
 
@@ -25,8 +27,13 @@ function answerWith(status: number, body: object | null = null) {
   );
 }
 
-function showForm() {
-  const { unmount } = render(VpnForm, { onsaved, onloggedout, onfailed });
+function showForm(status?: VpnStep | VpnFailure) {
+  const { unmount } = render(VpnForm, {
+    status,
+    onconnected,
+    onloggedout,
+    onfailed,
+  });
   const input = document.querySelector<HTMLInputElement>('input')!;
 
   return { input, box: input.closest('label')!, unmount };
@@ -76,7 +83,7 @@ describe('file chosen', () => {
     answerWith(204);
     await choose(input);
 
-    await waitFor(() => expect(onsaved).toHaveBeenCalledOnce());
+    await screen.findByText('Connecting');
     expect(fetch.mock.calls).toEqual([
       [
         '/api/vpn/file',
@@ -117,7 +124,7 @@ describe('file chosen', () => {
     await expectError(input, 'Missing in the file:');
     const items = screen.getAllByRole('listitem');
     expect(items.map((item) => item.textContent)).toEqual(missing);
-    expect(onsaved).not.toHaveBeenCalled();
+    expect(screen.queryByText('Connecting')).toBeNull();
   });
 
   test('same file after an error: puts it again', async () => {
@@ -136,7 +143,7 @@ describe('file chosen', () => {
 
     expect(screen.queryByText('Missing in the file:')).toBeNull();
     resolve(new Response(null, { status: 204 }));
-    await waitFor(() => expect(onsaved).toHaveBeenCalledOnce());
+    await screen.findByText('Connecting');
   });
 
   test('too large: shows error without noise', async () => {
@@ -213,7 +220,7 @@ describe('file chosen', () => {
       resolve(new Response(null, { status }));
       await new Promise((done) => setTimeout(done));
 
-      for (const report of [onsaved, onloggedout, onfailed]) {
+      for (const report of [onconnected, onloggedout, onfailed]) {
         expect(report).not.toHaveBeenCalled();
       }
     },
@@ -240,7 +247,7 @@ describe('file still being read', () => {
 
     expect(screen.getByText('slow.conf')).toBeTruthy();
     finish();
-    await waitFor(() => expect(onsaved).toHaveBeenCalledOnce());
+    await screen.findByText('Connecting');
     expect(fetch).toHaveBeenCalledOnce();
     expect(fetch.mock.lastCall?.[1]?.body).toHaveProperty('byteLength', 1);
   });
@@ -265,7 +272,7 @@ describe('file dropped', () => {
     answerWith(204);
     await drop(box, [file]);
 
-    await waitFor(() => expect(onsaved).toHaveBeenCalledOnce());
+    await screen.findByText('Connecting');
     expect(fetch).toHaveBeenCalledOnce();
   });
 
@@ -326,5 +333,224 @@ describe('file dragged', () => {
 
     await fireEvent.dragLeave(box);
     expect(box.hasAttribute('data-dragging')).toBe(false);
+  });
+});
+
+describe('test running', () => {
+  function expectStep(box: Element, step: string) {
+    expect(box.textContent.replace(/\s+/g, ' ').trim()).toBe(step);
+    expect(box.querySelector('canvas')).toBeTruthy();
+    expect(box.querySelector('input')?.disabled).toBe(true);
+    expect(screen.queryByRole('button')).toBeNull();
+    expect(screen.getByRole('heading').textContent).toBe('Add your VPN');
+  }
+
+  async function nextAnswer(status: number, body: object | null = null) {
+    answerWith(status, body);
+    await vi.advanceTimersByTimeAsync(1000);
+  }
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+  });
+
+  test('after save: shows file name and each step', async () => {
+    const { input, box } = showForm();
+    answerWith(204);
+    await choose(input);
+    await vi.advanceTimersByTimeAsync(10);
+    expectStep(box, 'wg.conf Connecting');
+
+    await nextAnswer(200, { status: 'connecting' });
+    expectStep(box, 'wg.conf Connecting');
+
+    await nextAnswer(200, { status: 'testing' });
+    expectStep(box, 'wg.conf Testing');
+    expect(fetch.mock.lastCall).toEqual(['/api/vpn/status', { method: 'GET' }]);
+    expect(fetch).toHaveBeenCalledTimes(3);
+  });
+
+  test('after reload: shows step without file name', () => {
+    expectStep(showForm('testing').box, 'Testing');
+  });
+
+  test('goes back to an earlier step: shows it', async () => {
+    const { box } = showForm('testing');
+    await nextAnswer(200, { status: 'connecting' });
+    expectStep(box, 'Connecting');
+
+    await nextAnswer(200, { status: 'testing' });
+    expectStep(box, 'Testing');
+  });
+
+  test('file dropped: changes nothing', async () => {
+    const { box } = showForm('connecting');
+    await fireEvent.dragOver(box);
+    expect(box.hasAttribute('data-dragging')).toBe(false);
+    await drop(box, [file]);
+    await drop(box, [file, file]);
+    expectStep(box, 'Connecting');
+    expect(fetch).not.toHaveBeenCalled();
+
+    await nextAnswer(200, { status: 'failed', reason: 'no_connection' });
+    expect(box.hasAttribute('data-dragging')).toBe(false);
+  });
+
+  test('fails twice: replaces reason', async () => {
+    const { input, box } = showForm('testing');
+    await nextAnswer(200, { status: 'failed', reason: 'no_connection' });
+    answerWith(204);
+    await choose(input);
+    await vi.advanceTimersByTimeAsync(10);
+    expectStep(box, 'wg.conf Connecting');
+    expect(document.querySelector('#file-error')).toBeNull();
+
+    const server = `${'a'.repeat(249)}.com`;
+    await nextAnswer(200, {
+      status: 'failed',
+      reason: 'server_not_found',
+      server,
+    });
+    await vi.advanceTimersByTimeAsync(5000);
+
+    expect(document.querySelector('#file-error')?.textContent.trim()).toBe(
+      `Can’t find the VPN server ${server}`,
+    );
+    expect(box.textContent).not.toContain('wg.conf');
+    expect(fetch).toHaveBeenCalledTimes(3);
+  });
+
+  test('connected: reports it and stops polling', async () => {
+    showForm('testing');
+    await nextAnswer(200, { status: 'connected' });
+    await vi.advanceTimersByTimeAsync(5000);
+
+    expect(onconnected).toHaveBeenCalledOnce();
+    expect(fetch).toHaveBeenCalledOnce();
+  });
+
+  test('slow answer: sends 1 request at a time', async () => {
+    showForm('connecting');
+    fetch.mockReturnValue(new Promise(() => {}));
+    await vi.advanceTimersByTimeAsync(5000);
+
+    expect(fetch).toHaveBeenCalledOnce();
+  });
+
+  test.each([
+    [{ reason: 'no_connection' }, 'No connection to the VPN server'],
+    [
+      { reason: 'address_not_hidden' },
+      'The VPN doesn’t hide this server’s address',
+    ],
+    [{ reason: 'traffic_without_vpn' }, 'Traffic gets out without the VPN'],
+    [
+      { reason: 'server_not_found', server: 'vpn.example.com' },
+      'Can’t find the VPN server vpn.example.com',
+    ],
+    [{ reason: 'no_public_ip' }, 'JACKTV_PUBLIC_IP isn’t an IPv4 address'],
+    [{ reason: 'internal' }, 'Server error'],
+  ])('failed with %j: shows reason below box', async (failure, text) => {
+    const { input, box } = showForm('testing');
+    await nextAnswer(200, { status: 'failed', ...failure });
+    await vi.advanceTimersByTimeAsync(5000);
+
+    expect(fetch).toHaveBeenCalledOnce();
+    vi.useRealTimers();
+    await expectError(input, text);
+    expect(box.contains(screen.getByText(text))).toBe(false);
+    expect(box.querySelector('canvas')).toBeNull();
+  });
+
+  test('file gone: shows empty box', async () => {
+    const { input } = showForm('testing');
+    await nextAnswer(404);
+
+    expect(input.disabled).toBe(false);
+    expect(input.hasAttribute('aria-invalid')).toBe(false);
+  });
+
+  test('session ended: reports it', async () => {
+    showForm('testing');
+    await nextAnswer(401);
+
+    expect(onloggedout).toHaveBeenCalledOnce();
+  });
+
+  test('server gone: reports Server unreachable', async () => {
+    showForm('testing');
+    fetch.mockRejectedValueOnce(new TypeError('Failed to fetch'));
+    await vi.advanceTimersByTimeAsync(5000);
+
+    expect(fetch).toHaveBeenCalledOnce();
+    expect(onfailed.mock.lastCall?.[0]).toMatchObject({
+      title: 'Server unreachable',
+      detail: 'GET /api/vpn/status got no answer',
+    });
+  });
+
+  test.each([
+    [500, null],
+    [200, null],
+    [200, { status: 'other' }],
+    [200, { status: 'failed' }],
+    [200, { status: 'failed', reason: 'other' }],
+    [200, { status: 'failed', reason: 'toString' }],
+    [200, { status: ['connecting'] }],
+    [200, { status: 'failed', reason: 'server_not_found' }],
+  ])('answer %i with %j: reports Server error', async (status, body) => {
+    showForm('testing');
+    await nextAnswer(status, body);
+
+    expect(onfailed.mock.lastCall?.[0]).toMatchObject({
+      title: 'Server error',
+      detail: `GET /api/vpn/status returned ${status}`,
+    });
+  });
+
+  test('form gone: stops polling', async () => {
+    const { unmount } = showForm('testing');
+    unmount();
+    await vi.advanceTimersByTimeAsync(5000);
+
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  test('form gone before answer: reports nothing', async () => {
+    const { unmount } = showForm('testing');
+    const { promise, resolve } = Promise.withResolvers<Response>();
+    fetch.mockReturnValueOnce(promise);
+    await vi.advanceTimersByTimeAsync(1000);
+
+    unmount();
+    resolve(Response.json({ status: 'connected' }));
+    await vi.advanceTimersByTimeAsync(5000);
+
+    expect(onconnected).not.toHaveBeenCalled();
+    expect(fetch).toHaveBeenCalledOnce();
+  });
+});
+
+describe('test failed', () => {
+  test('after reload: shows reason and accepts new file', async () => {
+    const { input } = showForm({ reason: 'no_connection' });
+    const text = 'No connection to the VPN server';
+
+    expect(screen.getByText(text)).toBeTruthy();
+    expect(input.getAttribute('aria-invalid')).toBe('true');
+
+    answerWith(204);
+    await choose(input);
+
+    await screen.findByText('Connecting');
+    expect(screen.queryByText(text)).toBeNull();
+  });
+
+  test('2 files dropped: replaces reason', async () => {
+    const { input, box } = showForm({ reason: 'no_connection' });
+    await drop(box, [file, file]);
+
+    await expectError(input, 'Drop 1 file');
+    expect(screen.queryByText('No connection to the VPN server')).toBeNull();
   });
 });

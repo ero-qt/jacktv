@@ -12,4 +12,6 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/2.0.0/),
 - Added the `jacktv` program that serves the setup page on `127.0.0.1:8080`, where a one-time link creates an account.
 - Added login and logout to the setup page. A session ends about 30 days after the last visit.
 - Added a form for the VPN's WireGuard file to the setup page. Only admins can add the file.
-- Added TV noise to the setup page while it logs in, creates an account or saves the VPN file.
+- Added a VPN test to the setup page. After the file is saved, `jacktv` connects the VPN and checks that the VPN hides the server's address and that no traffic gets out without it.
+- Added a polkit rule that lets the user `jacktv` start and stop the units of the VPN and the apps.
+- Added TV noise to the setup page while it logs in, creates an account, saves the VPN file or tests the VPN.

@@ -1,16 +1,23 @@
+mod fakes;
+mod status;
 mod unsent_file;
 
 use std::{
     fs::{self, Permissions},
     os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
+    pin::Pin,
+    task::{Context, Poll},
+    time::Duration,
 };
 
 use axum::{
-    body::Body,
+    body::{Body, Bytes, HttpBody},
     http::{Method, Request, StatusCode, header},
 };
+use hyper::body::Frame;
 use server::VPN_FILE;
+use tokio::time::timeout;
 
 use super::{Answer, PASSWORD, SESSION_COOKIE, Server, mode, send};
 
@@ -174,6 +181,47 @@ mod no_cookie {
             assert_eq!(answer.body, "");
         }
         assert!(!server.vpn_dir().exists());
+    }
+}
+
+mod endless_file {
+    use super::*;
+
+    struct EndlessFile;
+
+    impl HttpBody for EndlessFile {
+        type Data = Bytes;
+        type Error = axum::Error;
+
+        fn poll_frame(
+            self: Pin<&mut Self>,
+            _: &mut Context<'_>,
+        ) -> Poll<Option<Result<Frame<Bytes>, axum::Error>>> {
+            Poll::Pending
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn returns_401_without_session() {
+        let (server, _) = Server::with_admin_and_friend().await;
+
+        assert_answered(&server, "unknown", StatusCode::UNAUTHORIZED).await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn returns_403_for_friend() {
+        let (server, tokens) = Server::with_admin_and_friend().await;
+
+        assert_answered(&server, &tokens.friend, StatusCode::FORBIDDEN).await;
+    }
+
+    async fn assert_answered(server: &Server, token: &str, status: StatusCode) {
+        let upload = server.save_vpn_file(token, Body::new(EndlessFile));
+        let answer = timeout(Duration::from_secs(10), upload).await;
+
+        let answer = answer.expect("an answer before the end of the file");
+        assert_eq!(answer.status, status);
+        assert_eq!(answer.body, "");
     }
 }
 

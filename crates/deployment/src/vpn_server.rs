@@ -8,6 +8,10 @@ pub const ECHO_PORT: u16 = 18080;
 pub const WIREGUARD_PORT: u16 = 51820;
 
 pub const CLIENT_TUNNEL_ADDRESS: &str = "10.64.0.2";
+const WHOAMI_PORT: u16 = 80;
+/// Source address of requests that go through the VPN to port `WHOAMI_PORT`, from a range for
+/// documentation (RFC 5737).
+pub(crate) const EXIT_ADDRESS: &str = "203.0.113.1";
 const SERVER_TUNNEL_ADDRESS: &str = "10.64.0.1";
 
 static IMAGE: LazyLock<GenericImage> = LazyLock::new(|| build_image("vpn-server.Containerfile"));
@@ -20,6 +24,24 @@ pub struct VpnServer {
     pub address: String,
 }
 
+/// Starts an HTTP server at the address of an environment. It returns the address of each client.
+pub(crate) fn start_whoami_server(environment: &str) -> Container<GenericImage> {
+    IMAGE
+        .clone()
+        .with_network(format!("container:{environment}"))
+        .with_cmd(echo_command(WHOAMI_PORT))
+        .start()
+        .expect("the whoami server should start")
+}
+
+fn echo_command(port: u16) -> [String; 3] {
+    [
+        "python3".to_owned(),
+        "/etc/jacktv-test/echo-server.py".to_owned(),
+        port.to_string(),
+    ]
+}
+
 impl VpnServer {
     pub(crate) fn start() -> Self {
         let container = IMAGE
@@ -30,11 +52,7 @@ impl VpnServer {
                 let ip_forward = ("net.ipv4.ip_forward".to_owned(), "1".to_owned());
                 host_config.sysctls = Some([ip_forward].into());
             })
-            .with_cmd([
-                "python3".to_owned(),
-                "/etc/jacktv-test/echo-server.py".to_owned(),
-                ECHO_PORT.to_string(),
-            ])
+            .with_cmd(echo_command(ECHO_PORT))
             .start()
             .expect("the VPN server should start");
 
@@ -48,7 +66,8 @@ impl VpnServer {
         )[0];
         server.run_ok(&format!(
             "nft --define server={SERVER_TUNNEL_ADDRESS} --define client={CLIENT_TUNNEL_ADDRESS} \
-             --define ping_target={ping_target} --file /etc/jacktv-test/vpn-server.nft"
+             --define ping_target={ping_target} --define exit={EXIT_ADDRESS} \
+             --define whoami_port={WHOAMI_PORT} --file /etc/jacktv-test/vpn-server.nft"
         ));
         server.start_wireguard();
 
@@ -74,7 +93,7 @@ impl VpnServer {
     }
 
     /// Returns the `wg0.conf` that a VPN provider would give its customer.
-    pub(crate) fn client_config(&self) -> String {
+    pub fn client_config(&self) -> String {
         let private_key = self.run_ok("cat /root/client.key");
         let public_key = self.run_ok("wg pubkey < /root/server.key");
 

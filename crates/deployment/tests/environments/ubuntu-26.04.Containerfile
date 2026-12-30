@@ -3,8 +3,8 @@ FROM docker.io/library/ubuntu:26.04@sha256:a8417def3fc37c2d8cf513fe69ef871d415a4
 # lists catatonit because Podman needs it for pods and only recommends the package
 RUN apt-get update \
     && DEBIAN_FRONTEND=noninteractive apt-get install --yes --no-install-recommends \
-        ca-certificates catatonit crun curl dbus iproute2 iptables netavark nftables podman procps \
-        systemd systemd-sysv \
+        ca-certificates catatonit crun curl dbus iproute2 iptables netavark nftables podman polkitd \
+        procps systemd systemd-sysv \
     && rm -rf /var/lib/apt/lists/*
 
 COPY storage.conf /etc/containers/storage.conf

@@ -170,9 +170,10 @@ fn freeze(environment: &Environment, container: &str) {
 }
 
 fn read_clock(environment: &Environment) -> Duration {
-    let microseconds = environment.run_ok("date +%s%6N");
+    // reads nanoseconds because `%6N` leaves out leading zeros in uutils 0.10 on Ubuntu 26.04
+    let nanoseconds = environment.run_ok("date +%s%N");
 
-    Duration::from_micros(microseconds.parse().unwrap())
+    Duration::from_nanos(nanoseconds.parse().unwrap())
 }
 
 fn read_step_order(environment: &Environment, since: Duration) -> Vec<Step> {

@@ -46,6 +46,21 @@ fn apps_have_no_route_when_tunnel_is_down() {
 }
 
 #[test]
+fn proxy_returns_own_error_when_tunnel_is_down() {
+    let environment = Environment::boot(&IMAGE);
+    let echo_url = environment.vpn_server.echo_url();
+    environment.run_ok("systemctl start jacktv-vpn");
+
+    environment.set_tunnel(TunnelStatus::Stopped);
+    let response = environment.run_ok(&format!(
+        "curl -sS --max-time 60 -w '%{{http_code}}' --proxy http://127.0.0.1:8888 {echo_url}"
+    ));
+
+    // `jacktv` compares the proxy's response with this text
+    assert_eq!(response, "server error\n500");
+}
+
+#[test]
 fn apps_have_no_route_when_vpn_server_is_gone() {
     let environment = Environment::start(&IMAGE);
     let echo_url = environment.vpn_server.echo_url();

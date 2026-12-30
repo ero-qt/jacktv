@@ -1,16 +1,25 @@
+mod gluetun;
+mod vpn_test;
+
 use std::{
     collections::HashMap,
     fs::DirBuilder,
     io,
+    net::IpAddr,
     os::unix::fs::DirBuilderExt,
     path::{Path, PathBuf},
     sync::{Mutex, PoisonError},
 };
 
 use crate::private_file;
+pub(crate) use vpn_test::{VpnStatus, VpnTest};
 
-/// Path of the WireGuard file in the data folder. Gluetun only reads the file with this name.
+/// Path of the WireGuard file in the data folder, as the admin sent it.
 pub const VPN_FILE: &str = "wireguard/wg0.conf";
+
+/// Path of the WireGuard file for Gluetun in the data folder. `WIREGUARD_CONF_SECRETFILE` in
+/// `jacktv-vpn.container` has its path in the container.
+pub const GLUETUN_FILE: &str = "wireguard/gluetun.conf";
 
 const REQUIRED_KEYS: [(&str, &str); 4] = [
     ("Interface", "PrivateKey"),
@@ -50,8 +59,7 @@ impl VpnFile {
 /// Finds the keys that Gluetun needs and the file doesn't have. All keys are missing in a file
 /// that isn't UTF-8.
 pub(crate) fn missing_keys(content: &[u8]) -> Vec<&'static str> {
-    let text = str::from_utf8(content).unwrap_or_default();
-    let values = read_values(text.strip_prefix('\u{feff}').unwrap_or(text));
+    let values = read_values(content);
 
     REQUIRED_KEYS
         .into_iter()
@@ -64,9 +72,30 @@ pub(crate) fn missing_keys(content: &[u8]) -> Vec<&'static str> {
         .collect()
 }
 
+/// Returns the host of `Endpoint` if it's a name instead of an address, and the rest of the value,
+/// like `:51820`.
+fn find_server_name(content: &[u8]) -> Option<(String, String)> {
+    let values = read_values(content);
+    let endpoint = *values.get(&("peer".to_owned(), "endpoint".to_owned()))?;
+    if endpoint.parse::<IpAddr>().is_ok() {
+        return None;
+    }
+
+    let (host, port) = endpoint.split_at(endpoint.rfind(':').unwrap_or(endpoint.len()));
+    let address = host.trim_start_matches('[').trim_end_matches(']');
+
+    address
+        .parse::<IpAddr>()
+        .is_err()
+        .then(|| (host.to_owned(), port.to_owned()))
+}
+
 /// Reads the values by section and key in lowercase. Sections with the same name are merged and
 /// the last value of a key counts, like in Gluetun's parser (<https://github.com/go-ini/ini>).
-fn read_values(text: &str) -> HashMap<(String, String), &str> {
+fn read_values(content: &[u8]) -> HashMap<(String, String), &str> {
+    let text = str::from_utf8(content).unwrap_or_default();
+    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
+
     let mut values = HashMap::new();
     let mut section = String::new();
 

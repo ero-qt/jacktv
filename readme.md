@@ -28,7 +28,7 @@ jacktv helps you set up your own streaming service on your own server. Its Podma
 
 ## Systems
 
-The units need Podman 5.4 or newer. They are tested on Debian 13 and Ubuntu 26.04 on x86-64. Install `catatonit` too if you install Podman with `--no-install-recommends`, because pods need it.
+The units need Podman 5.4 or newer. They are tested on Debian 13 and Ubuntu 26.04 on x86-64. Install `polkitd` too, and `catatonit` if you install Podman with `--no-install-recommends`.
 
 ## Configure
 
@@ -50,17 +50,22 @@ Put these variables in the `.env` files in `/var/lib/jacktv`:
 > [!IMPORTANT]
 > Without `HTTP_CONTROL_SERVER_AUTH_DEFAULT_ROLE`, every program on the server can stop the VPN through port 8000.
 
-Save the WireGuard config of your VPN provider as `/var/lib/jacktv/wireguard/wg0.conf` or add it as an admin on the [setup page](#setup-page). `Endpoint` has to be an IP address.
+Save the WireGuard config of your VPN provider as `/var/lib/jacktv/wireguard/wg0.conf` or add it as an admin on the [setup page](#setup-page).
+
+Gluetun uses `gluetun.conf` instead of `wg0.conf` if both exist in the folder. `jacktv` writes `gluetun.conf` for each [VPN test](#vpn-test), so restart `jacktv` after you change `wg0.conf` yourself. `Endpoint` only has to be an IP address if you start the units without `jacktv` and `gluetun.conf` doesn't exist.
 
 ## Install
 
 ```sh
 sudo install -d /etc/containers/systemd
-sudo install -m 644 deploy/* /etc/containers/systemd
+sudo install -m 644 deploy/jacktv* /etc/containers/systemd
+sudo install -m 644 deploy/50-jacktv.rules /etc/polkit-1/rules.d
 sudo systemctl daemon-reload
 # pulls the images first because systemd gives each unit 90 seconds to start
 sed -n 's/^Image=//p' deploy/*.container | xargs -n 1 sudo podman pull
 ```
+
+`50-jacktv.rules` lets the user `jacktv` start and stop `jacktv-vpn`, `jacktv-postgres`, `jacktv-jackett` and `jacktv-jackui` without root.
 
 ## First start
 
@@ -87,16 +92,31 @@ You create an account on the setup page with a one-time link and log in there wi
 ```sh
 just setup  # installs the web packages
 just build
-target/release/jacktv
+sudo install target/release/jacktv /usr/local/bin
 ```
 
-The user that runs `jacktv` needs write access to `/var/lib/jacktv` and its `wireguard` folder. Create a link as that user:
+Create the user `jacktv` and give it access to `/var/lib/jacktv`:
 
 ```sh
+sudo useradd --system jacktv
+sudo chown -R jacktv: /var/lib/jacktv
+```
+
+Run `jacktv` as this user with your server's public IPv4 address:
+
+```sh
+sudo -u jacktv JACKTV_PUBLIC_IP=203.0.113.5 /usr/local/bin/jacktv
+```
+
+Create a link as the user `jacktv`:
+
+```sh
+sudo -u jacktv sh <<'EOF'
 code=$(od -An -v -N32 -tx1 /dev/urandom | tr -d ' \n')
 install -d -m 700 /var/lib/jacktv/links
 touch "/var/lib/jacktv/links/$(printf %s "$code" | sha256sum | cut -d ' ' -f 1)"
 echo "http://127.0.0.1:8080/#$code"
+EOF
 ```
 
 Anyone who has the link can create the account, so keep it secret until you've used it. Creating the account also logs you in.
@@ -109,6 +129,7 @@ Open `http://127.0.0.1:8080` without a code to log in again. The setup page show
 | `accounts.json` | names, admin rights, random IDs, Argon2id password hashes and the hash of each account's link |
 | `sessions.json` | SHA-256 of each session's token, the ID of the session's account and the time of the last visit |
 | `wireguard/wg0.conf` | WireGuard file with your private key, unchanged |
+| `wireguard/gluetun.conf` | copy of `wg0.conf` for Gluetun, with the address of the VPN server if `Endpoint` has a name |
 
 | Address | Body | Status |
 |---|---|---|
@@ -120,15 +141,38 @@ Open `http://127.0.0.1:8080` without a code to log in again. The setup page show
 | `GET /api/me` | | 200 with `name` and `admin` of the logged-in account or 401 without a session |
 | `GET /api/vpn/file` | | 204 if the WireGuard file exists, 404 if it doesn't, 401 without a session or 403 for an account that isn't an admin |
 | `PUT /api/vpn/file` | WireGuard file | 204 for a saved file, 401 without a session, 403 for an account that isn't an admin, 413 for too large a file or 422 with the missing keys in `missing` |
+| `GET /api/vpn/status` | | 200 with `status` of the VPN test, 404 before the first test, 401 without a session or 403 for an account that isn't an admin |
 
 The `POST` bodies are JSON. If a value in the body is missing or isn't text, the address returns status 422 without a body. The `/api` addresses return status 500 when `jacktv` can't read or write its files.
+
+### VPN test
+
+`jacktv` tests the VPN each time an admin saves a WireGuard file. It also tests the VPN when it starts if there is a file already. The test stops and starts `jacktv-vpn`, which stops the apps too. The apps stay off until you start them.
+
+1. The VPN connects.
+2. `http://<JACKTV_PUBLIC_IP>/whoami` returns a public address through the VPN that isn't `JACKTV_PUBLIC_IP`.
+3. The same request fails while the tunnel is stopped.
+4. The request works again after the tunnel starts.
+
+`/whoami` has to return the IPv4 address that a request came from, as plain text without a line break. `jacktv` doesn't serve this address. If a step fails, `jacktv` stops `jacktv-vpn` and shows the reason on the setup page.
+
+`status` is `connecting`, `testing`, `connected` or `failed`. A failed test also has a `reason`:
+
+| `reason` | Description |
+|---|---|
+| `no_connection` | the VPN didn't start or `/whoami` didn't return an address |
+| `address_not_hidden` | `/whoami` returned `JACKTV_PUBLIC_IP` or a private address |
+| `traffic_without_vpn` | `/whoami` returned an address while the tunnel was stopped |
+| `server_not_found` | `jacktv` didn't find an IPv4 address for the name in `server` |
+| `no_public_ip` | `JACKTV_PUBLIC_IP` isn't an IPv4 address |
+| `internal` | `jacktv` couldn't read or write its files or find the API key in `vpn.env` |
 
 ## Checks
 
 ```sh
 just check           # checks the formatting, lints and types
 just test            # tests the setup page
-just test debian_13  # tests the units in containers, also works with ubuntu_26_04
+just test debian_13  # builds jacktv and tests it with the units in containers, also works with ubuntu_26_04
 ```
 
 The container tests need the `podman` command, the `wireguard` kernel module and Podman's socket in `DOCKER_HOST`, like `unix:///run/user/1000/podman/podman.sock`. They run one at a time. Set `RUST_TEST_THREADS=4` to run 4 at once, each one needs about 1.2 GB of memory.

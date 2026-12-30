@@ -179,19 +179,28 @@ describe('logged in as admin', () => {
     expect(litBars()).toBe(1);
     expect(fetch.mock.calls).toEqual([
       ['/api/me', { method: 'GET' }],
-      ['/api/vpn/file', { method: 'GET' }],
+      ['/api/vpn/status', { method: 'GET' }],
     ]);
   });
 
-  test('VPN file exists: shows VPN file saved', async () => {
-    answerWith(204);
+  test.each([
+    [{ status: 'connecting' }, 'Add your VPN', 'Connecting', 3],
+    [{ status: 'testing' }, 'Add your VPN', 'Testing', 5],
+    [{ status: 'connected' }, 'VPN connected', 'VPN connected', 7],
+    [
+      { status: 'failed', reason: 'no_connection' },
+      'Add your VPN',
+      'No connection to the VPN server',
+      1,
+    ],
+  ])('VPN status %j: shows it', async (status, title, text, bars) => {
+    answerWith(200, status);
     render(Setup);
 
-    expect((await screen.findByRole('heading')).textContent).toBe(
-      'VPN file saved',
-    );
+    expect((await screen.findByRole('heading')).textContent).toBe(title);
+    expect(screen.getByText(text)).toBeTruthy();
     expect(screen.getByRole('button', { name: 'Log out' })).toBeTruthy();
-    expect(litBars()).toBe(3);
+    expect(litBars()).toBe(bars);
   });
 
   test('session ended: shows Log in', async () => {
@@ -208,11 +217,11 @@ describe('logged in as admin', () => {
     render(Setup);
 
     expect(await screen.findByText('Server error')).toBeTruthy();
-    expect(screen.getByText('GET /api/vpn/file returned 500')).toBeTruthy();
+    expect(screen.getByText('GET /api/vpn/status returned 500')).toBeTruthy();
   });
 
   test.each([
-    ['saved: shows VPN file saved', 204, 'VPN file saved', 3],
+    ['saved: shows Add your VPN', 204, 'Add your VPN', 3],
     ['session ended: shows Log in', 401, 'Log in', 0],
     ['error 500: shows Server error', 500, 'Server error', 0],
   ])('file chosen, %s', async (_, status, title, bars) => {
@@ -226,8 +235,8 @@ describe('logged in as admin', () => {
       target: { files: [new File([''], 'wg.conf')] },
     });
 
+    await waitFor(() => expect(litBars()).toBe(bars));
     expect(await screen.findByRole('heading', { name: title })).toBeTruthy();
-    expect(litBars()).toBe(bars);
   });
 
   test('logged out: shows Log in', async () => {
@@ -238,6 +247,83 @@ describe('logged in as admin', () => {
     await fireEvent.click(button);
 
     expect(await screen.findByLabelText('Name')).toBeTruthy();
+  });
+});
+
+describe('VPN test running', () => {
+  beforeEach(async () => {
+    history.replaceState(null, '', '/');
+    answerWith(200, { name: 'ada', admin: true });
+    answerWith(200, { status: 'connecting' });
+    vi.useFakeTimers();
+    render(Setup);
+    await vi.advanceTimersByTimeAsync(0);
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  test('passes: lights bars of each step', async () => {
+    expect(litBars()).toBe(3);
+
+    answerWith(200, { status: 'testing' });
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(litBars()).toBe(5);
+
+    answerWith(200, { status: 'connected' });
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(litBars()).toBe(7);
+    expect(screen.getByRole('heading').textContent).toBe('VPN connected');
+  });
+
+  test('fails: shows reason and 1 bar', async () => {
+    answerWith(200, { status: 'failed', reason: 'no_connection' });
+    await vi.advanceTimersByTimeAsync(1000);
+
+    expect(screen.getByText('No connection to the VPN server')).toBeTruthy();
+    expect(litBars()).toBe(1);
+  });
+
+  test('logged out: shows Log in and stops polling', async () => {
+    answerWith(204);
+    await fireEvent.click(screen.getByRole('button', { name: 'Log out' }));
+    await vi.advanceTimersByTimeAsync(5000);
+
+    expect(screen.getByRole('heading').textContent).toBe('Log in');
+    expect(litBars()).toBe(0);
+    expect(fetch).toHaveBeenCalledTimes(3);
+  });
+});
+
+describe('logged out while VPN test answers', () => {
+  test.each([
+    [200, { status: 'connected' }],
+    [200, { status: 'failed', reason: 'no_connection' }],
+    [401, null],
+  ])('answer %i with %j: shows Log in', async (status, body) => {
+    history.replaceState(null, '', '/');
+    vi.useFakeTimers();
+    try {
+      answerWith(200, { name: 'ada', admin: true });
+      answerWith(200, { status: 'testing' });
+      render(Setup);
+      await vi.advanceTimersByTimeAsync(0);
+      const logout = Promise.withResolvers<Response>();
+      fetch.mockReturnValueOnce(logout.promise);
+      await fireEvent.click(screen.getByRole('button', { name: 'Log out' }));
+
+      answerWith(status, body);
+      await vi.advanceTimersByTimeAsync(1000);
+      logout.resolve(new Response(null, { status: 204 }));
+      await vi.advanceTimersByTimeAsync(5000);
+
+      expect(screen.getByRole('heading').textContent).toBe('Log in');
+      expect(litBars()).toBe(0);
+      expect(fetch).toHaveBeenCalledTimes(4);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
 
@@ -286,7 +372,7 @@ describe('logged out while VPN file is saved', () => {
   test('save answers first: shows Log in', async () => {
     const { answerSave, answerLogout } = await startBoth();
     answerSave(204);
-    await screen.findByRole('heading', { name: 'VPN file saved' });
+    await screen.findByText('Connecting');
     expect(
       screen.getByRole<HTMLButtonElement>('button', { name: 'Log out' })
         .disabled,

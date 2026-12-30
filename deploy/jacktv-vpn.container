@@ -12,6 +12,7 @@ Volume=./jacktv-vpn-rules.txt:/iptables/post-rules.txt:ro
 EnvironmentFile=/var/lib/jacktv/vpn.env
 Environment=VPN_SERVICE_PROVIDER=custom
 Environment=VPN_TYPE=wireguard
+Environment=WIREGUARD_CONF_SECRETFILE=/gluetun/wireguard/gluetun.conf
 Environment=HTTPPROXY=on
 Environment=DNS_UPSTREAM_RESOLVERS=quad9
 Environment=HEALTH_TARGET_ADDRESSES=9.9.9.9:443

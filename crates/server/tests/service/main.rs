@@ -5,7 +5,8 @@ mod sessions;
 mod vpn;
 
 use std::{
-    fs,
+    fs, io,
+    net::{IpAddr, Ipv4Addr, SocketAddr},
     os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
 };
@@ -16,13 +17,26 @@ use axum::{
     http::{HeaderMap, Request, StatusCode, header},
 };
 use serde_json::{Value, json};
-use server::{ACCOUNTS_FILE, LINKS_DIR};
+use server::{ACCOUNTS_FILE, LINKS_DIR, Settings, System};
 use sha2::{Digest, Sha256};
 use tempfile::{TempDir, tempdir};
 use tower::ServiceExt;
 
 const PASSWORD: &str = "long enough password";
 const SESSION_COOKIE: &str = "__Host-jacktv";
+
+/// A system without the VPN's unit.
+struct NoVpn;
+
+impl System for NoVpn {
+    async fn systemctl(&self, _: &'static str, _: &'static str) -> io::Result<bool> {
+        Ok(false)
+    }
+
+    async fn find_addresses(&self, _: &str) -> io::Result<Vec<IpAddr>> {
+        Ok(Vec::new())
+    }
+}
 
 struct Server {
     data_dir: TempDir,
@@ -35,7 +49,7 @@ impl Server {
         for code in codes {
             add_link(data_dir.path(), code);
         }
-        let app = server::app(data_dir.path().to_path_buf());
+        let app = start_app(data_dir.path());
 
         Self { data_dir, app }
     }
@@ -82,10 +96,22 @@ impl Answer {
     }
 }
 
+fn start_app(data_dir: &Path) -> Router {
+    let nowhere = SocketAddr::from((Ipv4Addr::LOCALHOST, 0));
+    let settings = Settings {
+        data_dir: data_dir.to_path_buf(),
+        public_ip: Some(Ipv4Addr::new(192, 0, 2, 1)),
+        gluetun_control: nowhere,
+        gluetun_proxy: nowhere,
+    };
+
+    server::app(settings, NoVpn)
+}
+
 async fn get(data_dir: &Path, address: &str) -> Answer {
     let request = Request::get(address).body(Body::empty()).unwrap();
 
-    send(server::app(data_dir.to_path_buf()), request).await
+    send(start_app(data_dir), request).await
 }
 
 async fn post(app: &Router, address: &str, body: impl ToString) -> Answer {

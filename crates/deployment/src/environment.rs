@@ -6,7 +6,7 @@ use std::{
 };
 
 use testcontainers::{
-    Container, CopyTargetOptions, GenericImage, ImageExt, TestcontainersError,
+    Container, ContainerRequest, CopyTargetOptions, GenericImage, ImageExt, TestcontainersError,
     core::{ExecCommand, Mount},
     runners::SyncRunner,
 };
@@ -25,7 +25,7 @@ static CREATE_LOCK: Mutex<()> = Mutex::new(());
 
 /// A server that runs systemd and has jacktv's units installed.
 pub struct Environment {
-    container: Container<GenericImage>,
+    pub(super) container: Container<GenericImage>,
     pub vpn_server: VpnServer,
     pub control_key: String,
     pub admin_password: String,
@@ -44,6 +44,10 @@ impl Environment {
 
     /// Boots the server without starting a unit.
     pub fn boot(image: &GenericImage) -> Self {
+        Self::boot_container(image.clone().into())
+    }
+
+    pub(super) fn boot_container(container: ContainerRequest<GenericImage>) -> Self {
         let vpn_server = VpnServer::start();
         let control_key = random_secret();
         let admin_password = random_secret();
@@ -61,8 +65,7 @@ impl Environment {
         );
 
         let create_lock = CREATE_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
-        let container = image
-            .clone()
+        let container = container
             .with_network(NETWORK)
             .with_privileged(true)
             .with_mount(Mount::volume_mount(
@@ -105,6 +108,20 @@ impl Environment {
 
     pub fn run_ok(&self, command: &str) -> String {
         run_ok(&self.container, command)
+    }
+
+    /// Adds the user `jacktv` and the polkit rule that lets it start the units.
+    pub fn add_jacktv_user(&self) {
+        self.run_ok(
+            "useradd --system jacktv
+             chown -R jacktv: /var/lib/jacktv
+             install -m 644 /etc/containers/systemd/50-jacktv.rules /etc/polkit-1/rules.d
+             systemctl restart polkit",
+        );
+    }
+
+    pub fn run_as(&self, user: &str, command: &str) -> Output {
+        self.run(&format!("runuser -u {user} -- {command}"))
     }
 
     pub fn unit_state(&self, unit: &str) -> String {

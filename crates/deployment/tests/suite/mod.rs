@@ -1,4 +1,6 @@
 mod isolation;
+mod polkit;
+mod program;
 mod shutdown;
 mod tunnel;
 mod units;

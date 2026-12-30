@@ -1,6 +1,7 @@
 mod apps;
 mod environment;
 mod leak_counter;
+mod program;
 mod vpn_server;
 
 use std::{
@@ -16,6 +17,7 @@ use testcontainers::{Container, GenericImage, core::ExecCommand};
 
 pub use apps::{JACKUI_URL, TunnelStatus};
 pub use environment::Environment;
+pub use program::Program;
 pub use vpn_server::{CLIENT_TUNNEL_ADDRESS, ECHO_PORT, WIREGUARD_PORT};
 
 const NETWORK: &str = "jacktv-test";

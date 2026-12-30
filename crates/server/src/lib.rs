@@ -4,9 +4,16 @@ mod links;
 mod page;
 mod private_file;
 mod sessions;
+mod system;
 mod vpn;
 
-use std::{io, path::PathBuf, sync::Arc, time::Duration};
+use std::{
+    io,
+    net::{Ipv4Addr, SocketAddr},
+    path::PathBuf,
+    sync::Arc,
+    time::Duration,
+};
 
 use axum::{
     Json, Router,
@@ -28,8 +35,9 @@ pub use links::LINKS_DIR;
 use page::show_file;
 pub use sessions::SESSIONS_FILE;
 use sessions::{SESSION_LENGTH, Sessions};
-pub use vpn::VPN_FILE;
-use vpn::{VpnFile, missing_keys};
+pub use system::{LocalSystem, System};
+pub use vpn::{GLUETUN_FILE, VPN_FILE};
+use vpn::{VpnFile, VpnStatus, VpnTest, missing_keys};
 
 // browsers only store a `__Host-` cookie if it is `Secure`, has the path `/` and doesn't have
 // a domain
@@ -51,10 +59,26 @@ struct Service {
     accounts: Accounts,
     sessions: Sessions,
     vpn_file: VpnFile,
+    vpn_test: VpnTest,
 }
 
-pub fn app(data_dir: PathBuf) -> Router {
+pub struct Settings {
+    pub data_dir: PathBuf,
+    /// The server's own address on the internet.
+    pub public_ip: Option<Ipv4Addr>,
+    pub gluetun_control: SocketAddr,
+    pub gluetun_proxy: SocketAddr,
+}
+
+/// Builds the service and starts to test the VPN if the WireGuard file exists.
+///
+/// # Panics
+///
+/// Panics outside of a Tokio runtime.
+pub fn app(settings: Settings, system: impl System) -> Router {
+    let data_dir = settings.data_dir.clone();
     let service = Service {
+        vpn_test: VpnTest::new(settings, system),
         sessions: Sessions::new(&data_dir),
         vpn_file: VpnFile::new(&data_dir),
         accounts: Accounts::new(data_dir),
@@ -67,6 +91,7 @@ pub fn app(data_dir: PathBuf) -> Router {
         .route("/logout", post(log_out))
         .route("/me", get(show_account))
         .route("/vpn/file", get(find_vpn_file).put(save_vpn_file))
+        .route("/vpn/status", get(show_vpn_status))
         .fallback(|| async { StatusCode::NOT_FOUND })
         .layer(map_response(forbid_caching))
         .with_state(Arc::new(service));
@@ -230,9 +255,27 @@ async fn save_vpn_file(
         return Err((StatusCode::UNPROCESSABLE_ENTITY, cookies, answer).into());
     }
 
-    run_blocking(move || Ok(service.vpn_file.save(&content)?)).await?;
+    run_blocking(move || {
+        service.vpn_file.save(&content)?;
+        // starts here because this closure still ends if the browser closes the connection
+        service.vpn_test.start();
+        Ok(())
+    })
+    .await?;
 
     Ok((StatusCode::NO_CONTENT, cookies))
+}
+
+async fn show_vpn_status(
+    State(service): State<Arc<Service>>,
+    cookies: CookieJar,
+) -> response::Result<(CookieJar, Json<VpnStatus>)> {
+    let cookies = visit_as_admin(&service, cookies).await?;
+
+    match service.vpn_test.status() {
+        Some(status) => Ok((cookies, Json(status))),
+        None => Err((StatusCode::NOT_FOUND, cookies).into()),
+    }
 }
 
 /// Finds the account of the session and moves the session's end.

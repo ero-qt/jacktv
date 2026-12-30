@@ -7,7 +7,7 @@ use axum::{
 use serde_json::json;
 
 use super::{DAY, now};
-use crate::{PASSWORD, SESSION_COOKIE, Server, add_link, send, sha256_hex, vpn};
+use crate::{PASSWORD, SESSION_COOKIE, Server, add_link, send, sha256_hex, start_app, vpn};
 
 mod no_cookie {
     use super::*;
@@ -158,7 +158,7 @@ mod restart {
         let mut server = Server::with_account().await;
         let login = server.log_in("ada", PASSWORD).await;
 
-        server.app = server::app(server.data_dir.path().to_path_buf());
+        server.app = start_app(server.data_dir.path());
 
         let account = server.show_account(login.token()).await;
         assert_eq!(account.status, StatusCode::OK);

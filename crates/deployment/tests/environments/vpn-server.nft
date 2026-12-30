@@ -1,5 +1,5 @@
-# `nft --define` sets the addresses `$server` and `$client` inside the tunnel and the address
-# `$ping_target` of Gluetun's health check
+# `nft --define` sets the addresses `$server` and `$client` inside the tunnel, the address
+# `$ping_target` of Gluetun's health check, the public address `$exit` and the port `$whoami_port`
 
 table ip nat {
     chain prerouting {
@@ -12,6 +12,9 @@ table ip nat {
     chain postrouting {
         type nat hook postrouting priority srcnat
 
+        # gives requests to a server's own `/whoami` a public address because the bridge only has
+        # private ones
+        oifname eth0 ip saddr $client tcp dport $whoami_port snat to $exit
         oifname eth0 ip saddr $client masquerade
     }
 }

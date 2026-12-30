@@ -19,10 +19,14 @@ check:
 
 # test the setup page, or the units on 1 system like debian_13
 test system='':
-    @{{ if system == '' { just_executable() + ' test-setup-page' } else { 'cargo test --locked --package deployment --test ' + system } }}
+    @{{ if system == '' { just_executable() + ' test-setup-page' } else { just_executable() + ' test-units ' + system } }}
 
 [private]
 test-setup-page:
     npm --prefix web test
     npm --prefix web run build
     cargo test --locked --release --package server --test service
+
+[private]
+test-units system: build
+    cargo test --locked --package deployment --test {{ system }}

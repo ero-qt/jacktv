@@ -1,14 +1,11 @@
-use std::{
-    collections::HashSet,
-    path::{Path, PathBuf},
-};
+use std::{collections::HashSet, path::Path};
 
 use axum::{
     body::Body,
     http::{Request, StatusCode, header},
 };
 
-use super::{Answer, get, get_ok, send};
+use super::{Answer, get, get_ok, send, start_app};
 
 const NO_DATA_DIR: &str = "";
 
@@ -222,7 +219,7 @@ mod any_answer {
         ] {
             let request = Request::builder().method(method).uri(address);
             let request = request.body(Body::empty()).unwrap();
-            let answer = send(server::app(PathBuf::new()), request).await;
+            let answer = send(start_app(Path::new(NO_DATA_DIR)), request).await;
 
             assert_eq!(answer.status, status, "{method} {address}");
             answers.push((format!("{method} {address}"), answer));
