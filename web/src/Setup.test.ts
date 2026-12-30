@@ -206,7 +206,7 @@ describe('logged in as admin', () => {
     expect(litBars()).toBe(7);
   });
 
-  test('VPN test failed: shows reason', async () => {
+  test('VPN test failed: marks failed step', async () => {
     answerWith(
       200,
       failedStatus('start_gluetun', 'look_up_server', 'server_not_found'),
@@ -216,10 +216,8 @@ describe('logged in as admin', () => {
     expect((await screen.findByRole('heading')).textContent).toBe(
       'Add your VPN',
     );
-    expect(
-      screen.getByText('Gluetun: can’t find nl1.example.com'),
-    ).toBeTruthy();
-    expect(litBars()).toBe(1);
+    expect(screen.getByText('can’t find nl1.example.com')).toBeTruthy();
+    expect(litBars()).toBe(2);
   });
 
   test('session ended: shows Log in', async () => {
@@ -337,7 +335,10 @@ describe('VPN test running', () => {
   test('app fails: keeps bars of finished steps', async () => {
     answerWith(
       200,
-      failedStatus('start_jackui', 'start_jackui', 'app_not_started'),
+      failedStatus('start_jackui', 'start_jackui', 'app_not_started', {
+        type: 'not_running',
+        unit: 'jacktv-vpn',
+      }),
     );
     await vi.advanceTimersByTimeAsync(250);
 
@@ -345,7 +346,7 @@ describe('VPN test running', () => {
     expect(litBars()).toBe(6);
   });
 
-  test('VPN test fails: shows reason and 1 bar', async () => {
+  test('VPN test fails: keeps bars of finished steps', async () => {
     answerWith(200, runningStatus('check_kill_switch', 'start_tunnel'));
     await vi.advanceTimersByTimeAsync(250);
     answerWith(
@@ -359,9 +360,9 @@ describe('VPN test running', () => {
     await vi.advanceTimersByTimeAsync(250);
 
     expect(
-      screen.getByText('Kill switch: traffic gets out without the tunnel'),
+      screen.getByText('traffic gets out without the tunnel'),
     ).toBeTruthy();
-    expect(litBars()).toBe(1);
+    expect(litBars()).toBe(4);
   });
 
   test('logged out: shows Log in and stops polling', async () => {
@@ -378,7 +379,13 @@ describe('VPN test running', () => {
 describe('logged out while VPN test answers', () => {
   test.each([
     [200, finishedStatus],
-    [200, failedStatus('start_gluetun', 'start_unit', 'no_connection')],
+    [
+      200,
+      failedStatus('start_gluetun', 'start_unit', 'no_connection', {
+        type: 'not_running',
+        unit: 'jacktv-vpn',
+      }),
+    ],
     [401, null],
   ])('answer %i with $1.status: shows Log in', async (status, body) => {
     history.replaceState(null, '', '/');

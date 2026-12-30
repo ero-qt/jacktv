@@ -9,17 +9,22 @@ use http_body_util::{BodyExt, Limited};
 use hyper::body::{Bytes, Incoming};
 use serde::{Deserialize, Serialize};
 
-use crate::http;
+use crate::{
+    cause::{Cause, FileOperation},
+    http::{self, RequestError},
+};
 
-const ENV_FILE: &str = "vpn.env";
+pub(crate) const ENV_FILE: &str = "vpn.env";
+pub(super) const STATUS_PATH: &str = "/v1/vpn/status";
+pub(super) const WHOAMI_PATH: &str = "/whoami";
 const KEY_VARIABLE: &str = "HTTP_CONTROL_SERVER_AUTH_DEFAULT_ROLE";
 const STATUS_BODY_LIMIT: usize = 1024;
 /// Body of the proxy's response with status 500 when its own request fails.
 const PROXY_ERROR: &[u8] = b"server error\n";
 
-#[derive(Clone, Copy, Deserialize, PartialEq, Serialize)]
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(rename_all = "lowercase")]
-pub(super) enum TunnelStatus {
+pub(crate) enum TunnelStatus {
     Running,
     Stopped,
 }
@@ -36,25 +41,25 @@ pub(super) struct ControlServer {
 
 impl ControlServer {
     /// Reads the control server's key from the file that the VPN's container uses.
-    pub(super) fn new(address: SocketAddr, data_dir: &Path) -> io::Result<Self> {
-        let path = data_dir.join(ENV_FILE);
-        let key = read_key(&fs::read_to_string(&path)?).ok_or_else(|| {
-            io::Error::other(format!("no API key for Gluetun in '{}'", path.display()))
-        })?;
+    pub(super) fn new(address: SocketAddr, data_dir: &Path) -> Result<Self, Cause> {
+        let env = fs::read_to_string(data_dir.join(ENV_FILE))
+            .map_err(|error| Cause::file(FileOperation::Read, ENV_FILE, &error))?;
+        let key = read_key(&env).ok_or(Cause::NoApiKey { file: ENV_FILE })?;
 
         Ok(Self { address, key })
     }
 
-    pub(super) async fn read_status(&self) -> io::Result<TunnelStatus> {
+    pub(super) async fn read_status(&self) -> Result<TunnelStatus, RequestError> {
         let response = self.send(Method::GET, String::new()).await?;
         let body = read_body(response, STATUS_BODY_LIMIT).await?;
-        let tunnel: Tunnel = serde_json::from_slice(&body)?;
+        let tunnel: Tunnel =
+            serde_json::from_slice(&body).map_err(|_| RequestError::InvalidAnswer)?;
 
         Ok(tunnel.status)
     }
 
-    pub(super) async fn set_status(&self, status: TunnelStatus) -> io::Result<()> {
-        let body = serde_json::to_string(&Tunnel { status })?;
+    pub(super) async fn set_status(&self, status: TunnelStatus) -> Result<(), RequestError> {
+        let body = serde_json::to_string(&Tunnel { status }).map_err(io::Error::from)?;
         let response = self.send(Method::PUT, body).await?;
 
         read_body(response, STATUS_BODY_LIMIT).await.map(drop)
@@ -63,7 +68,7 @@ impl ControlServer {
     async fn send(&self, method: Method, body: String) -> io::Result<Response<Incoming>> {
         let request = Request::builder()
             .method(method)
-            .uri("/v1/vpn/status")
+            .uri(STATUS_PATH)
             .header(header::HOST, self.address.to_string())
             .header("X-API-Key", &self.key)
             .body(body)
@@ -79,7 +84,7 @@ pub(super) async fn request_whoami(
     proxy: SocketAddr,
     public_ip: Ipv4Addr,
 ) -> io::Result<Response<Incoming>> {
-    let request = Request::get(format!("http://{public_ip}/whoami"))
+    let request = Request::get(format!("http://{public_ip}{WHOAMI_PATH}"))
         .header(header::HOST, public_ip.to_string())
         .body(String::new())
         .map_err(io::Error::other)?;
@@ -87,14 +92,17 @@ pub(super) async fn request_whoami(
     http::send(proxy, request).await
 }
 
-pub(super) async fn read_whoami(proxy: SocketAddr, public_ip: Ipv4Addr) -> io::Result<Ipv4Addr> {
+pub(super) async fn read_whoami(
+    proxy: SocketAddr,
+    public_ip: Ipv4Addr,
+) -> Result<Ipv4Addr, RequestError> {
     let response = request_whoami(proxy, public_ip).await?;
     let body = read_body(response, "255.255.255.255".len()).await?;
 
     str::from_utf8(&body)
-        .map_err(io::Error::other)?
-        .parse()
-        .map_err(io::Error::other)
+        .ok()
+        .and_then(|address| address.parse().ok())
+        .ok_or(RequestError::InvalidAnswer)
 }
 
 /// Returns whether the response comes from the proxy itself instead of the server behind it.
@@ -106,19 +114,19 @@ pub(super) async fn is_proxy_error(response: Response<Incoming>) -> bool {
 }
 
 /// Reads the body of a response and returns an error if the status isn't 200.
-async fn read_body(response: Response<Incoming>, limit: usize) -> io::Result<Bytes> {
+async fn read_body(response: Response<Incoming>, limit: usize) -> Result<Bytes, RequestError> {
     if response.status() != StatusCode::OK {
-        return Err(io::Error::other(response.status().to_string()));
+        return Err(RequestError::Status(response.status().as_u16()));
     }
 
     collect_body(response, limit).await
 }
 
-async fn collect_body(response: Response<Incoming>, limit: usize) -> io::Result<Bytes> {
+async fn collect_body(response: Response<Incoming>, limit: usize) -> Result<Bytes, RequestError> {
     let body = Limited::new(response.into_body(), limit)
         .collect()
         .await
-        .map_err(io::Error::other)?;
+        .map_err(|_| RequestError::InvalidAnswer)?;
     Ok(body.to_bytes())
 }
 

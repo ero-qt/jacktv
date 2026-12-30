@@ -1,7 +1,7 @@
 use std::{
     fs::{self, File},
     io,
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::{Mutex, PoisonError},
 };
 
@@ -146,7 +146,7 @@ impl Accounts {
     }
 
     fn read(&self) -> io::Result<Vec<Account>> {
-        private_file::read(&self.data_dir.join(ACCOUNTS_FILE))
+        read_accounts(&self.data_dir)
     }
 
     fn remove_link(&self, link_file: &LinkFile) -> io::Result<()> {
@@ -156,6 +156,16 @@ impl Accounts {
 
         fs::remove_file(&link_file.path)
     }
+}
+
+pub(crate) fn read_names(data_dir: &Path) -> io::Result<Vec<String>> {
+    let accounts = read_accounts(data_dir)?;
+
+    Ok(accounts.into_iter().map(|account| account.name).collect())
+}
+
+fn read_accounts(data_dir: &Path) -> io::Result<Vec<Account>> {
+    private_file::read(&data_dir.join(ACCOUNTS_FILE))
 }
 
 fn hash_password(password: &str) -> password_hash::Result<String> {

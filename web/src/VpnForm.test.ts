@@ -25,12 +25,14 @@ const startFailed = failedStatus(
   'start_gluetun',
   'start_unit',
   'no_connection',
+  { type: 'exit_code', unit: 'jacktv-vpn', code: 1 },
 );
-const startFailedText = 'Gluetun: systemctl start jacktv-vpn failed';
+const startFailedText = 'jacktv-vpn: exit code 1';
 const jackuiFailed = failedStatus(
   'start_jackui',
   'start_jackui',
   'app_not_started',
+  { type: 'exit_code', unit: 'jacktv-jackui', code: 1 },
 );
 
 const file = new File(['\ufeff[Interface]\r\n'], 'wg.conf');
@@ -65,6 +67,19 @@ function rows() {
   return screen
     .getAllByRole('listitem')
     .map((row) => row.textContent.replace(/\s+/g, ' ').trim());
+}
+
+/** Expects the 5 steps with 1 of them marked as failed and a button for a new file. */
+async function expectFailedRow(text: string) {
+  const row = (await screen.findByText(text)).closest('li');
+
+  expect(rows().length).toBe(5);
+  expect(Array.from(document.querySelectorAll('li[data-failed]'))).toEqual([
+    row,
+  ]);
+  const input = screen.getByLabelText<HTMLInputElement>('New file');
+  await waitFor(() => expect(document.activeElement).toBe(input));
+  expect(input.disabled).toBe(false);
 }
 
 async function expectError(input: HTMLInputElement, text: string) {
@@ -442,8 +457,8 @@ describe('test running', () => {
 
     answerWith(200, startFailed);
     await vi.advanceTimersByTimeAsync(250);
-    expect(screen.getByText(startFailedText)).toBeTruthy();
-    expect(document.querySelector('input')).toBeTruthy();
+    vi.useRealTimers();
+    await expectFailedRow(startFailedText);
   });
 
   test('app failed: shows rows until the apps stop', async () => {
@@ -453,9 +468,7 @@ describe('test running', () => {
     expect(screen.queryByRole('button')).toBeNull();
 
     await nextAnswer(200, jackuiFailed);
-    expect(rows()[4]).toBe(
-      'Start JackUI 0.5 s systemctl start jacktv-jackui failed',
-    );
+    expect(rows()[4]).toBe('Start JackUI jacktv-jackui: exit code 1');
     expect(screen.getByRole('button', { name: 'Try again' })).toBeTruthy();
     await vi.advanceTimersByTimeAsync(5000);
     expect(fetch).toHaveBeenCalledOnce();
@@ -502,10 +515,7 @@ describe('test running', () => {
     await vi.advanceTimersByTimeAsync(10);
 
     expect(screen.getByText('wg.conf')).toBeTruthy();
-    // keeps the space of the hint
-    expect(document.querySelector('#file-hint')?.className).toContain(
-      'invisible',
-    );
+    expect(document.querySelector('#file-hint')).toBeNull();
   });
 
   test('after reload: shows wg0.conf', () => {
@@ -541,10 +551,9 @@ describe('test running', () => {
     });
     await vi.advanceTimersByTimeAsync(5000);
 
-    expect(document.querySelector('#file-error')?.textContent.trim()).toBe(
-      `Gluetun: can’t find ${server}`,
-    );
-    expect(screen.queryByText('wg.conf')).toBeNull();
+    vi.useRealTimers();
+    await expectFailedRow(`can’t find ${server}`);
+    expect(screen.getByText('wg.conf')).toBeTruthy();
     expect(fetch).toHaveBeenCalledTimes(4);
   });
 
@@ -577,16 +586,27 @@ describe('test running', () => {
     [startFailed, startFailedText],
     [
       failedStatus('start_gluetun', 'look_up_server', 'server_not_found'),
-      'Gluetun: can’t find nl1.example.com',
+      'can’t find nl1.example.com',
     ],
     [
       failedStatus('start_gluetun', null, 'no_public_ip'),
-      'Gluetun: JACKTV_PUBLIC_IP isn’t an IPv4 address',
+      'JACKTV_PUBLIC_IP isn’t an IPv4 address',
     ],
-    [failedStatus('start_gluetun', null, 'internal'), 'Gluetun: server error'],
     [
-      failedStatus('check_address', 'request_through_vpn', 'no_connection'),
-      'Address: GET 203.0.113.5/whoami through the VPN failed',
+      failedStatus('start_gluetun', null, 'internal', {
+        type: 'file',
+        operation: 'read',
+        file: 'vpn.env',
+        error: 'Permission denied (os error 13)',
+      }),
+      'can’t read vpn.env: Permission denied (os error 13)',
+    ],
+    [
+      failedStatus('check_address', 'request_through_vpn', 'no_connection', {
+        type: 'no_answer',
+        seconds: 10,
+      }),
+      '/whoami: no answer for 10 s',
     ],
     [
       failedStatus(
@@ -594,7 +614,7 @@ describe('test running', () => {
         'request_through_vpn',
         'address_not_hidden',
       ),
-      'Address: the VPN doesn’t hide 203.0.113.5',
+      'the VPN doesn’t hide 203.0.113.5',
     ],
     [
       failedStatus(
@@ -602,29 +622,29 @@ describe('test running', () => {
         'request_without_tunnel',
         'kill_switch_failed',
       ),
-      'Kill switch: traffic gets out without the tunnel',
+      'traffic gets out without the tunnel',
     ],
     [
-      failedStatus('check_kill_switch', 'start_tunnel', 'no_connection'),
-      'Kill switch: start tunnel failed',
+      failedStatus('check_kill_switch', 'start_tunnel', 'no_connection', {
+        type: 'http_status',
+        status: 401,
+        seconds: null,
+      }),
+      '/v1/vpn/status: status 401',
     ],
-  ])('failed with $reason: shows reason below box', async (failure, text) => {
-    showForm(starting);
-    await nextAnswer(200, failure);
-    await vi.advanceTimersByTimeAsync(5000);
+  ])(
+    'failed with $reason: marks failed row and offers New file',
+    async (failure, text) => {
+      showForm(starting);
+      await nextAnswer(200, failure);
+      await vi.advanceTimersByTimeAsync(5000);
 
-    expect(fetch).toHaveBeenCalledOnce();
-    vi.useRealTimers();
-    const input = document.querySelector('input')!;
-    await expectError(input, text);
-    const box = input.closest('label')!;
-    expect(box.contains(screen.getByText(text))).toBe(false);
-    expect(document.querySelector('canvas')).toBeNull();
-    expect(screen.queryByRole('list')).toBeNull();
-    expect(document.querySelector('#file-hint')?.className).not.toContain(
-      'invisible',
-    );
-  });
+      expect(fetch).toHaveBeenCalledOnce();
+      vi.useRealTimers();
+      await expectFailedRow(text);
+      expect(screen.getByRole('status').textContent).toContain(text);
+    },
+  );
 
   test('file gone: shows empty box', async () => {
     showForm(starting);
@@ -665,6 +685,8 @@ describe('test running', () => {
     [200, { ...starting, steps: [{ name: 'other', state: 'running' }] }],
     [200, { ...startFailed, reason: undefined }],
     [200, { ...startFailed, reason: 'toString' }],
+    [200, { ...startFailed, cause: undefined }],
+    [200, { ...startFailed, cause: { type: 'toString' } }],
     [200, { ...startFailed, steps: starting.steps }],
   ])('answer %i with %j: reports Server error', async (status, body) => {
     showForm(starting);
@@ -700,11 +722,20 @@ describe('test running', () => {
 });
 
 describe('test failed', () => {
-  test('after reload: shows reason and accepts new file', async () => {
+  test('shows New file next to file name', () => {
+    const { box } = showForm(startFailed);
+
+    expect(box.parentElement!.textContent.trim()).toMatch(
+      /^wg0\.conf\s+New file$/,
+    );
+  });
+
+  test('after reload: marks failed row and accepts new file', async () => {
     const { input } = showForm(startFailed);
 
-    expect(screen.getByText(startFailedText)).toBeTruthy();
-    expect(input.getAttribute('aria-invalid')).toBe('true');
+    expect(rows()[0]).toBe(`Start Gluetun ${startFailedText}`);
+    expect(screen.getByText('wg0.conf')).toBeTruthy();
+    expect(screen.queryByText('Drop or choose a WireGuard file')).toBeNull();
 
     answerWith(204);
     answerWith(200, starting);
@@ -714,22 +745,25 @@ describe('test failed', () => {
     expect(screen.queryByText(startFailedText)).toBeNull();
   });
 
-  test('new file too large: replaces reason', async () => {
+  test('new file too large: shows error below box', async () => {
     const { input } = showForm(startFailed);
     answerWith(413);
     await choose(input);
 
-    await expectError(input, 'The file is too large');
-    expect(screen.queryByText(startFailedText)).toBeNull();
+    const text = 'The file is too large';
+    await screen.findByText(text);
+    await expectError(document.querySelector('input')!, text);
+    expect(screen.queryByRole('list')).toBeNull();
     expect(screen.queryByText('wg.conf')).toBeNull();
   });
 
-  test('2 files dropped: replaces reason', async () => {
-    const { input, box } = showForm(startFailed);
+  test('2 files dropped on New file: shows error below box', async () => {
+    const { box } = showForm(startFailed);
     await drop(box, [file, file]);
 
-    await expectError(input, 'Drop 1 file');
-    expect(screen.queryByText(startFailedText)).toBeNull();
+    await screen.findByText('Drop 1 file');
+    await expectError(document.querySelector('input')!, 'Drop 1 file');
+    expect(screen.queryByRole('list')).toBeNull();
   });
 });
 
@@ -747,23 +781,38 @@ describe('setup finished', () => {
 });
 
 describe('app failed', () => {
+  function getTryAgain() {
+    return screen.getByRole<HTMLButtonElement>('button', { name: 'Try again' });
+  }
+
   function press() {
-    return fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+    return fireEvent.click(getTryAgain());
   }
 
   test.each([
     [
-      failedStatus('start_jackett', 'start_jackett', 'app_not_started'),
-      'systemctl start jacktv-jackett failed',
+      failedStatus('start_jackett', 'start_jackett', 'app_not_started', {
+        type: 'start_timeout',
+        unit: 'jacktv-jackett',
+        seconds: 90,
+      }),
+      'jacktv-jackett: not healthy after 90 s',
     ],
     [
-      failedStatus('start_jackui', 'start_postgres', 'app_not_started'),
-      'systemctl start jacktv-postgres failed',
+      failedStatus('start_jackui', 'start_postgres', 'app_not_started', {
+        type: 'not_running',
+        unit: 'jacktv-vpn',
+      }),
+      'jacktv-vpn: not running',
     ],
-    [jackuiFailed, 'systemctl start jacktv-jackui failed'],
+    [jackuiFailed, 'jacktv-jackui: exit code 1'],
     [
-      failedStatus('start_jackui', 'request_health', 'app_not_started'),
-      'GET 127.0.0.1:8989/healthz failed',
+      failedStatus('start_jackui', 'request_health', 'app_not_started', {
+        type: 'http_status',
+        status: 503,
+        seconds: 120,
+      }),
+      '/healthz: status 503 for 120 s',
     ],
   ])(
     'after reload: marks failed row and keeps the others',
@@ -791,7 +840,7 @@ describe('app failed', () => {
     showForm(jackuiFailed);
     const { promise, resolve } = Promise.withResolvers<Response>();
     fetch.mockReturnValueOnce(promise);
-    const button = screen.getByRole<HTMLButtonElement>('button');
+    const button = getTryAgain();
     expect(button.querySelector('canvas')).toBeNull();
     await press();
 
@@ -817,23 +866,17 @@ describe('app failed', () => {
     await press();
 
     await waitFor(() => expect(fetch).toHaveBeenCalledTimes(2));
-    await waitFor(() =>
-      expect(screen.getByRole<HTMLButtonElement>('button').disabled).toBe(
-        false,
-      ),
-    );
+    await waitFor(() => expect(getTryAgain().disabled).toBe(false));
   });
 
-  test('VPN test fails after Try again: shows reason and accepts new file', async () => {
+  test('VPN test fails after Try again: offers New file', async () => {
     showForm(jackuiFailed);
     answerWith(204);
     answerWith(200, startFailed);
     await press();
 
-    const box = await screen.findByLabelText(/WireGuard file/);
-    await expectError(box as HTMLInputElement, startFailedText);
-    expect(screen.queryByRole('button')).toBeNull();
-    expect(screen.queryAllByRole('listitem')).toEqual([]);
+    await expectFailedRow(startFailedText);
+    expect(screen.queryByRole('button', { name: 'Try again' })).toBeNull();
   });
 
   test('file gone after Try again: shows empty box', async () => {
@@ -853,7 +896,7 @@ describe('app failed', () => {
     fetch.mockReturnValue(new Promise(() => {}));
     await press();
     // `fireEvent` would also reach a disabled button
-    screen.getByRole('button').click();
+    getTryAgain().click();
 
     expect(fetch).toHaveBeenCalledOnce();
   });
@@ -911,4 +954,87 @@ describe('app failed', () => {
       }
     },
   );
+});
+
+describe('Show report', () => {
+  function queryButton() {
+    return screen.queryByRole<HTMLButtonElement>('button', {
+      name: 'Show report',
+    });
+  }
+
+  test.each([startFailed, jackuiFailed])(
+    '%#: shown for failed run',
+    (status) => {
+      showForm(status);
+
+      expect(queryButton()!.closest('li')!.matches('[data-failed]')).toBe(true);
+    },
+  );
+
+  test.each([undefined, starting, finishedStatus])(
+    '%#: hidden without a failed run',
+    (status) => {
+      showForm(status);
+
+      expect(queryButton()).toBeNull();
+    },
+  );
+
+  test('error about new file: hidden', async () => {
+    const { box } = showForm(startFailed);
+    await drop(box, [file, file]);
+
+    expect(queryButton()).toBeNull();
+  });
+
+  test('new file while it loads: works after the next failure', async () => {
+    const { box } = showForm(startFailed);
+    fetch.mockReturnValueOnce(new Promise(() => {}));
+    await fireEvent.click(queryButton()!);
+    answerWith(204);
+    answerWith(200, startFailed);
+    await drop(box, [file]);
+    await expectFailedRow(startFailedText);
+
+    expect(queryButton()!.disabled).toBe(false);
+  });
+
+  test('new run since then: shows its steps', async () => {
+    showForm(startFailed);
+    answerWith(404);
+    answerWith(200, starting);
+    await fireEvent.click(queryButton()!);
+
+    await screen.findByText(startText);
+    expect(fetch.mock.calls.map(([address]) => address)).toEqual([
+      '/api/vpn/report',
+      '/api/vpn/status',
+    ]);
+  });
+
+  test('pressed before Try again: polls 1 time per interval', async () => {
+    vi.useFakeTimers();
+    showForm(jackuiFailed);
+    const report = Promise.withResolvers<Response>();
+    fetch.mockImplementation(async (request) => {
+      switch (request) {
+        case '/api/vpn/report':
+          return report.promise;
+        case '/api/apps/start':
+          return new Response(null, { status: 204 });
+        default:
+          return new Response(JSON.stringify(starting));
+      }
+    });
+    await fireEvent.click(queryButton()!);
+    await fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+    report.resolve(new Response(null, { status: 404 }));
+    await vi.advanceTimersByTimeAsync(10);
+
+    fetch.mockClear();
+    await vi.advanceTimersByTimeAsync(1000);
+
+    expect(fetch).toHaveBeenCalledTimes(4);
+  });
 });

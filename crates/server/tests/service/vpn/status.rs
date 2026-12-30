@@ -1,5 +1,7 @@
 mod apps;
+mod causes;
 mod control_server;
+mod report;
 mod server_name;
 mod whoami;
 
@@ -65,7 +67,14 @@ impl Setup {
         let vpn_env = format!(
             "HTTP_CONTROL_SERVER_AUTH_DEFAULT_ROLE={{\"auth\":\"apikey\",\"apikey\":\"{CONTROL_KEY}\"}}\n"
         );
-        fs::write(server.data_dir.path().join("vpn.env"), vpn_env).unwrap();
+        for (file, content) in [
+            ("vpn.env", vpn_env.as_str()),
+            ("postgres.env", "POSTGRES_PASSWORD=database password\n"),
+            ("jackui.env", "JACKUI_ADMIN_PASSWORD=admin-password\n"),
+            ("jackett_api_key.txt", "0123456789abcdef"),
+        ] {
+            fs::write(server.data_dir.path().join(file), content).unwrap();
+        }
 
         let mut setup = Self {
             server,

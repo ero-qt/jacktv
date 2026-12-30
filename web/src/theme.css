@@ -24,6 +24,7 @@
   --color-line: light-dark(#d5d5da, #37373d);
   --color-main: var(--color-ink);
   --color-on-main: var(--color-page);
+  --color-good: light-dark(#17692f, #7fd694);
   --color-bad: light-dark(#b3141f, #ff8d8d);
 
   /* the 75 % bars of the SMPTE test pattern */
@@ -44,8 +45,12 @@
   --mask-noise-row: linear-gradient(90deg, rgb(0 0 0 / 0.15) 45%, #000);
 
   --radius-field: 10px;
+  --stroke-width-icon: 2;
   --spacing-strip: 8px;
+  --spacing-icon: 22px;
+  --spacing-report: 60vh;
   --container-view: 400px;
+  --container-report: 720px;
   /* keeps the heading in place when an error makes the page longer */
   --spacing-page-top: 20vh;
 

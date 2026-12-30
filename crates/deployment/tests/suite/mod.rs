@@ -1,5 +1,6 @@
 mod isolation;
 mod jackett_key;
+mod logs;
 mod polkit;
 mod program;
 mod shutdown;

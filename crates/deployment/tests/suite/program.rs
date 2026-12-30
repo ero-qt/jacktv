@@ -1,7 +1,7 @@
 use std::time::Duration;
 
 use deployment::{EXIT_ADDRESS, Environment, JACKUI_URL, Program, wait_until};
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use super::IMAGE;
 
@@ -127,6 +127,10 @@ exec /usr/bin/systemctl "$@"
         let status = wait_for_result(&program);
         assert_eq!(status["reason"], "app_not_started", "{status}");
         assert_eq!(status["steps"][4]["action"], "start_postgres");
+        assert_eq!(
+            status["cause"],
+            json!({ "type": "not_running", "unit": "jacktv-vpn" })
+        );
         assert_eq!(environment.containers(), Vec::<String>::new());
 
         program.start_apps();
@@ -161,6 +165,86 @@ esac
         assert_eq!(status["steps"][4]["action"], "request_health");
         assert_eq!(environment.containers(), Vec::<String>::new());
         assert_eq!(environment.leaked_packets(), 0);
+    }
+}
+
+mod vpn_never_healthy {
+    use super::*;
+
+    #[test]
+    fn reports_time_limit() {
+        let environment = Environment::boot_with_program(&IMAGE);
+        environment.vpn_server.stop_wireguard();
+        environment.run_ok(
+            "mkdir -p /run/systemd/system/jacktv-vpn.service.d
+             printf '[Service]\nTimeoutStartSec=20\n' \
+                 > /run/systemd/system/jacktv-vpn.service.d/timeout.conf
+             systemctl daemon-reload",
+        );
+        let program = environment.start_program();
+        let file = environment.vpn_server.client_config();
+
+        program.save_vpn_file(&file);
+
+        let status = wait_for_result(&program);
+        assert_eq!(
+            status["cause"],
+            json!({ "type": "start_timeout", "unit": "jacktv-vpn", "seconds": 20 })
+        );
+        let report = program.report();
+        assert!(report.contains("Podman: 5."), "{report}");
+        assert!(report.contains("] Connecting to <VPN server>:"), "{report}");
+        assert_no_secrets(&environment, &file, &report);
+        assert!(
+            !report.contains(&environment.vpn_server.address),
+            "{report}"
+        );
+        assert!(!report.contains(&environment.address()), "{report}");
+    }
+}
+
+mod jackui_exits {
+    use super::*;
+
+    #[test]
+    fn reports_exit_code() {
+        let environment = Environment::boot_with_program(&IMAGE);
+        environment.run_ok("sed -i '/JACKUI_JWT_SECRET/d' /var/lib/jacktv/jackui.env");
+        let program = environment.start_program();
+        let file = environment.vpn_server.client_config();
+
+        program.save_vpn_file(&file);
+
+        let status = wait_for_result(&program);
+        assert_eq!(status["steps"][4]["action"], "request_health");
+        assert_eq!(
+            status["cause"],
+            json!({ "type": "exit_code", "unit": "jacktv-jackui", "code": 1 })
+        );
+        let report = program.report();
+        assert!(
+            report.contains("jwt_secret missing or too short"),
+            "{report}"
+        );
+        assert_no_secrets(&environment, &file, &report);
+        assert!(!report.contains(&environment.admin_password), "{report}");
+    }
+}
+
+mod missing_polkit_rule {
+    use super::*;
+
+    #[test]
+    fn reports_refused_command() {
+        let environment = Environment::boot_with_program(&IMAGE);
+        environment.run_ok("rm /etc/polkit-1/rules.d/50-jacktv.rules; systemctl restart polkit");
+        let program = environment.start_program();
+
+        program.save_vpn_file(&environment.vpn_server.client_config());
+
+        let status = wait_for_result(&program);
+        assert_eq!(status["steps"][0]["action"], "stop_unit");
+        assert_eq!(status["cause"], json!({ "type": "not_allowed" }));
     }
 }
 

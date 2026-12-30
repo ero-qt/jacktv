@@ -1,4 +1,4 @@
-import { stepNames, type VpnStatus } from './vpn';
+import { type Cause, stepNames, type VpnStatus } from './vpn';
 
 type Step = VpnStatus['steps'][number];
 
@@ -38,6 +38,7 @@ export function failedStatus(
   name: Step['name'],
   action: Step['action'],
   reason: VpnStatus['reason'],
+  cause?: Cause,
 ): VpnStatus {
   const status = createStatus(stepNames.indexOf(name), {
     state: 'failed',
@@ -45,7 +46,7 @@ export function failedStatus(
     milliseconds: 500,
   });
 
-  return { ...status, status: 'failed', reason };
+  return { ...status, status: 'failed', reason, cause };
 }
 
 export const finishedStatus: VpnStatus = {

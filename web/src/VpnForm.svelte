@@ -2,6 +2,9 @@
   import { onDestroy, onMount, tick } from 'svelte';
 
   import Noise from './Noise.svelte';
+  import Report from './Report.svelte';
+  import ReportIcon from './ReportIcon.svelte';
+  import TryAgainIcon from './TryAgainIcon.svelte';
   import VpnSteps from './VpnSteps.svelte';
   import type { RequestFailure } from './request';
   import {
@@ -33,6 +36,8 @@
   const savedName = 'wg0.conf';
 
   let input = $state<HTMLInputElement>();
+  let report = $state<Report>();
+  let readingReport = $state(false);
   let file = $state<File>();
   let fileError = $state<string>();
   let missing = $state<VpnKey[]>([]);
@@ -41,19 +46,16 @@
 
   const saving = $derived(file !== undefined && !status);
   const canTryAgain = $derived(status !== undefined && appFailed(status));
-  const showsSteps = $derived(
-    status !== undefined && (status.status !== 'failed' || canTryAgain),
-  );
+  const needsNewFile = $derived(status?.status === 'failed' && !canTryAgain);
   const title = $derived(
     status?.status === 'finished' ? 'Setup finished' : 'Add your VPN',
   );
-  const error = $derived(fileError ?? (status && failureText(status)));
   const announcement = $derived.by(() => {
     if (status?.status === 'finished') {
       return title;
     }
-    if (canTryAgain) {
-      return error;
+    if (status?.status === 'failed') {
+      return failureText(status);
     }
     const step = status?.steps.find(({ state }) => state === 'running');
     return step && stepTitle(step);
@@ -157,6 +159,9 @@
   }
 
   function pollLater() {
+    // clears the timer because 2 polls can run at once if `Show report` and `Try again` are
+    // pressed together
+    clearTimeout(pollTimer);
     pollTimer = window.setTimeout(poll, pollMilliseconds);
   }
 
@@ -184,7 +189,7 @@
       if (result.status === 'running') {
         pollLater();
       } else if (result.status === 'failed' && !appFailed(result)) {
-        await enableInput();
+        await focusInput();
       }
     }
   }
@@ -192,12 +197,16 @@
   async function showError(text: string, keys: VpnKey[] = []) {
     fileError = text;
     missing = keys;
+    status = undefined;
     await enableInput();
   }
 
   async function enableInput() {
     file = undefined;
+    await focusInput();
+  }
 
+  async function focusInput() {
     await tick();
     input?.focus();
   }
@@ -211,22 +220,49 @@
 
 <h1 class="font-title text-title text-balance">{title}</h1>
 <p role="status" class="sr-only">{announcement}</p>
-<div class="relative mt-3 text-note text-soft">
-  <!-- keeps its space while the file name covers it -->
-  <p id="file-hint" class={[showsSteps && 'invisible']}>
+{#if status}
+  <div class="mt-3 flex gap-3 text-note text-soft">
+    <p class="min-w-0 flex-1 truncate">
+      {file?.name ?? savedName}
+    </p>
+    {#if needsNewFile}
+      <!-- has padding because the text alone is too small to touch -->
+      <label
+        class="-my-3 cursor-pointer py-3 font-semibold whitespace-nowrap text-ink underline underline-offset-4"
+        ondrop={drop}
+      >
+        New file
+        <input
+          bind:this={input}
+          type="file"
+          class="sr-only"
+          onchange={choose}
+        />
+      </label>
+    {/if}
+  </div>
+  <VpnSteps {status}>
+    {#snippet failedAction()}
+      <button
+        class="-my-1 shrink-0 cursor-pointer rounded-field border border-line bg-page p-2.5 text-ink disabled:cursor-default"
+        aria-label="Show report"
+        title="Show report"
+        disabled={readingReport}
+        aria-busy={readingReport}
+        onclick={() => report?.show()}
+      >
+        <ReportIcon />
+      </button>
+    {/snippet}
+  </VpnSteps>
+{:else}
+  <p id="file-hint" class="mt-3 text-note text-soft">
     Create a separate file for this server at your VPN provider.
   </p>
-  {#if showsSteps}
-    <p class="absolute inset-x-0 top-0 truncate">{file?.name ?? savedName}</p>
-  {/if}
-</div>
-{#if status && showsSteps}
-  <VpnSteps {status} />
-{:else}
   <label
     data-dragging={(dragging && !saving) || undefined}
     class={[
-      'relative isolate mt-7 block overflow-clip rounded-field border-2 border-dashed border-line bg-field px-4 py-24 text-center font-semibold',
+      'relative isolate mt-3 block overflow-clip rounded-field border-2 border-dashed border-line bg-field px-1 py-24 text-center text-label font-semibold',
       'has-disabled:border-solid not-has-disabled:cursor-pointer',
       'has-aria-invalid:border-bad data-dragging:border-solid data-dragging:border-ink',
     ]}
@@ -235,8 +271,10 @@
     ondrop={drop}
   >
     {#if saving}
-      <span class="truncate">{file?.name}</span>
-      <span class="font-normal text-soft">Saving</span>
+      <span class="flex justify-center gap-2">
+        <span class="truncate">{file?.name}</span>
+        <span class="font-normal text-soft">Saving</span>
+      </span>
       <Noise class="mask-(image:--mask-noise) opacity-noise-box" />
     {:else}
       Drop or choose a WireGuard file
@@ -246,36 +284,46 @@
       type="file"
       class="sr-only"
       disabled={saving}
-      aria-invalid={error ? 'true' : undefined}
-      aria-describedby={error ? 'file-hint file-error' : 'file-hint'}
+      aria-invalid={fileError ? 'true' : undefined}
+      aria-describedby={fileError ? 'file-hint file-error' : 'file-hint'}
       onchange={choose}
     />
   </label>
 {/if}
-<!-- keeps the space of the button because a new scroll bar would move the page -->
-<div class="mt-3">
-  {#if canTryAgain}
-    <button
-      class="relative isolate w-full cursor-pointer overflow-clip rounded-field bg-main px-5 py-3.25 font-semibold text-on-main disabled:cursor-default"
-      disabled={starting}
-      aria-busy={starting}
-      onclick={tryAgain}
-    >
-      Try again
-      {#if starting}
-        <Noise class="mask-(image:--mask-noise) opacity-noise-button" />
-      {/if}
-    </button>
-  {:else if error}
-    <div id="file-error" class="text-note text-bad">
-      <p class="wrap-anywhere">{error}</p>
-      {#if missing.length > 0}
-        <ul class="list-disc pl-5">
-          {#each missing as key}
-            <li>{key}</li>
-          {/each}
-        </ul>
-      {/if}
-    </div>
-  {/if}
-</div>
+{#if fileError}
+  <div id="file-error" class="mt-3 text-note text-bad">
+    <p class="wrap-anywhere">{fileError}</p>
+    {#if missing.length > 0}
+      <ul class="list-disc pl-5">
+        {#each missing as key}
+          <li>{key}</li>
+        {/each}
+      </ul>
+    {/if}
+  </div>
+{/if}
+{#if canTryAgain}
+  <button
+    class="relative isolate mt-3 ml-auto block cursor-pointer overflow-clip rounded-field bg-main p-3.75 text-on-main disabled:cursor-default"
+    aria-label="Try again"
+    title="Try again"
+    disabled={starting}
+    aria-busy={starting}
+    onclick={tryAgain}
+  >
+    <TryAgainIcon />
+    {#if starting}
+      <Noise class="mask-(image:--mask-noise) opacity-noise-button" />
+    {/if}
+  </button>
+{/if}
+{#if status}
+  <!-- stays during the next run because the report can still be open -->
+  <Report
+    bind:this={report}
+    bind:loading={readingReport}
+    {onloggedout}
+    {onfailed}
+    onoutdated={poll}
+  />
+{/if}

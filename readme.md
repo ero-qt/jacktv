@@ -112,6 +112,13 @@ sudo useradd --system jacktv
 sudo chown -R jacktv: /var/lib/jacktv
 ```
 
+Create the folder for the [log files](#log-files), which only root and `jacktv` can read:
+
+```sh
+sudo install -m 644 deploy/50-jacktv.conf /etc/tmpfiles.d
+sudo systemd-tmpfiles --create 50-jacktv.conf
+```
+
 Run `jacktv` as this user with your server's public IPv4 address:
 
 ```sh
@@ -151,6 +158,7 @@ Open `http://127.0.0.1:8080` without a code to log in again. The setup page show
 | `GET /api/me` | | 200 with `name` and `admin` of the logged-in account or 401 without a session |
 | `PUT /api/vpn/file` | WireGuard file | 204 for a saved file, 401 without a session, 403 for an account that isn't an admin, 413 for too large a file or 422 with the missing keys in `missing` |
 | `GET /api/vpn/status` | | 200 with the [status](#vpn-test) of the VPN test and the apps, 404 before the first test, 401 without a session or 403 for an account that isn't an admin |
+| `GET /api/vpn/report` | | 200 with the [report](#report) of a failed run as plain text, 404 if the latest run hasn't failed, 401 without a session or 403 for an account that isn't an admin |
 | `POST /api/apps/start` | | 204 for a new run from the [VPN test](#vpn-test) on, 404 before the first test, 401 without a session or 403 for an account that isn't an admin |
 
 The `POST` bodies are JSON. If a value in the body is missing or isn't text, the address returns status 422 without a body. The `/api` addresses return status 500 when `jacktv` can't read or write its files.
@@ -169,7 +177,7 @@ The setup page shows the current action, the result and the time of each step.
 
 `jacktv` starts the apps with `systemctl start --job-mode=ignore-requirements`, so an app doesn't start if `jacktv-vpn` has stopped since the test. Without this option, systemd would start `jacktv-vpn` again without a test.
 
-`/whoami` has to return the IPv4 address that a request came from, as plain text without a line break. `jacktv` doesn't serve this address. If one of the first 3 steps fails, `jacktv` stops `jacktv-vpn` and shows the reason on the setup page. If an app doesn't start, `jacktv` stops the apps but not `jacktv-vpn`. `Try again` on the setup page then repeats all steps.
+`/whoami` has to return the IPv4 address that a request came from, as plain text without a line break. `jacktv` doesn't serve this address. If one of the first 3 steps fails, `jacktv` stops `jacktv-vpn` and shows the cause on the setup page. If an app doesn't start, `jacktv` stops the apps but not `jacktv-vpn`. `Try again` on the setup page then repeats all steps.
 
 `GET /api/vpn/status` returns this JSON:
 
@@ -177,6 +185,7 @@ The setup page shows the current action, the result and the time of each step.
 |---|---|
 | `status` | `running`, `finished` or `failed`, a failed run is `running` until `jacktv-vpn` or the apps have stopped |
 | `reason` | why the run failed, only for `failed` |
+| `cause` | what went wrong, only for the reasons `no_connection`, `internal` and `app_not_started` |
 | `server` | name or address of the VPN server |
 | `public_ip` | `JACKTV_PUBLIC_IP` |
 | `vpn_address` | address that `/whoami` returned through the VPN |
@@ -202,6 +211,69 @@ A failed run has one of these reasons:
 | `no_public_ip` | `JACKTV_PUBLIC_IP` isn't an IPv4 address |
 | `internal` | `jacktv` couldn't read or write its files or find the API key in `vpn.env` |
 | `app_not_started` | an app didn't start, `POST /api/apps/start` tries again |
+
+`cause` has a `type` and these values:
+
+| `type` | Values | Description |
+|---|---|---|
+| `exit_code` | `unit`, `code` | the unit ended with this exit code |
+| `signal` | `unit`, `signal` | a signal ended the unit |
+| `start_limit` | `unit` | the unit was started too often in a short time |
+| `start_timeout` | `unit`, `seconds` | the unit wasn't ready in time |
+| `unit_result` | `unit`, `result` | any other `Result` from `systemctl show` |
+| `not_running` | `unit` | a unit that the step needs is off |
+| `not_allowed` | | polkit doesn't allow the command |
+| `systemctl` | `error` | `systemctl` didn't run or failed without a reason from the unit |
+| `http_status` | `status`, `seconds` | the request returned this status |
+| `no_answer` | `seconds` | the request wasn't answered |
+| `connection_refused` | `seconds` | nothing listens on the port |
+| `connection_failed` | `error`, `seconds` | the connection ended early |
+| `invalid_answer` | `seconds` | `/whoami` didn't return an IPv4 address or Gluetun didn't return a status |
+| `tunnel_status` | `status` | Gluetun runs, but its tunnel doesn't |
+| `file` | `operation`, `file`, `error` | `jacktv` couldn't `read`, `write` or `remove` the file |
+| `no_api_key` | `file` | the file doesn't have the API key for Gluetun |
+
+`seconds` is the time that `jacktv` or systemd waited. It's `null` for a request that `jacktv` doesn't repeat and for a unit without a time limit in systemd.
+
+### Report
+
+`Show report` on the setup page opens a text about the failed run that you can copy into a GitHub issue. `jacktv` doesn't send it anywhere. The report has:
+
+- the versions of `jacktv`, the system and Podman and the processor type
+- the failed step with its command and cause
+- the time of each step
+- the last 50 log lines of the failed step's unit and of another unit that caused the failure, if they have a [log file](#log-files)
+
+`jacktv` replaces these values in the log lines and in the cause's `error` before it returns the report:
+
+| Value | Replacement |
+|---|---|
+| values in `vpn.env`, `postgres.env` and `jackui.env` | name of the variable, like `<POSTGRES_PASSWORD>` |
+| key in `jackett_api_key.txt` | `<JACKETT_API_KEY>` |
+| keys in the WireGuard file | `<PrivateKey>`, `<PresharedKey>` or `<PublicKey>` |
+| name and address of the VPN server | `<VPN server>` |
+| addresses of the VPN connection | `<VPN address>` |
+| `JACKTV_PUBLIC_IP` | `<server address>` |
+| all other IP addresses except loopback addresses | `<address>` |
+| names of `jacktv`'s accounts | `<account name>` |
+| email addresses and links with a user name | `<account>` |
+| links to other servers and links that can have a token | `<link>` |
+| other words with at least 20 characters that have letters and digits | `<token>` |
+
+`jacktv` leaves out the log lines and `error` if it can't read one of the files with private values. Read the report before you post it, because an app can log other private things like the title of a movie.
+
+### Log files
+
+Each unit writes its last 100 log lines to `/run/jacktv` when it stops, so `jacktv` doesn't need access to the journal. The folder is empty after a reboot.
+
+| File in `/run/jacktv` | Content |
+|---|---|
+| `jacktv-vpn.log` | last run of Gluetun |
+| `jacktv-postgres.log` | last run of JackUI's database |
+| `jacktv-jackett.log` | last run of Jackett |
+| `jacktv-jackui.log` | last run of JackUI |
+
+The report only uses a file from the failed run.
 
 ## Checks
 

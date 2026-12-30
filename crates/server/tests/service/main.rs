@@ -9,6 +9,7 @@ use std::{
     net::{IpAddr, Ipv4Addr, SocketAddr},
     os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
+    process::Output,
 };
 
 use axum::{
@@ -29,16 +30,28 @@ const SESSION_COOKIE: &str = "__Host-jacktv";
 struct NoUnits;
 
 impl System for NoUnits {
-    async fn systemctl(&self, _: &'static str, _: &'static str) -> io::Result<bool> {
-        Ok(false)
+    async fn systemctl(&self, _: &'static str, _: &'static str) -> io::Result<Output> {
+        Err(io::ErrorKind::NotFound.into())
     }
 
-    async fn start_app(&self, _: &'static str) -> io::Result<bool> {
-        Ok(false)
+    async fn start_app(&self, _: &'static str) -> io::Result<Output> {
+        Err(io::ErrorKind::NotFound.into())
+    }
+
+    async fn show_unit(&self, _: &'static str) -> io::Result<String> {
+        Err(io::ErrorKind::NotFound.into())
     }
 
     async fn find_addresses(&self, _: &str) -> io::Result<Vec<IpAddr>> {
         Ok(Vec::new())
+    }
+
+    fn read_os_release(&self) -> io::Result<String> {
+        Err(io::ErrorKind::NotFound.into())
+    }
+
+    async fn show_podman_version(&self) -> io::Result<String> {
+        Err(io::ErrorKind::NotFound.into())
     }
 }
 
@@ -104,6 +117,7 @@ fn start_app(data_dir: &Path) -> Router {
     let nowhere = SocketAddr::from((Ipv4Addr::LOCALHOST, 0));
     let settings = Settings {
         data_dir: data_dir.to_path_buf(),
+        log_dir: data_dir.to_path_buf(),
         public_ip: Some(Ipv4Addr::new(192, 0, 2, 1)),
         gluetun_control: nowhere,
         gluetun_proxy: nowhere,

@@ -8,6 +8,7 @@ use server::{LocalSystem, Settings};
 use tokio::net::TcpListener;
 
 const DATA_DIR: &str = "/var/lib/jacktv";
+const LOG_DIR: &str = "/run/jacktv";
 const PORT: u16 = 8080;
 const GLUETUN_CONTROL_PORT: u16 = 8000;
 const GLUETUN_PROXY_PORT: u16 = 8888;
@@ -24,6 +25,7 @@ async fn main() -> io::Result<()> {
 
     let settings = Settings {
         data_dir: PathBuf::from(DATA_DIR),
+        log_dir: PathBuf::from(LOG_DIR),
         public_ip,
         gluetun_control: SocketAddr::from((Ipv4Addr::LOCALHOST, GLUETUN_CONTROL_PORT)),
         gluetun_proxy: SocketAddr::from((Ipv4Addr::LOCALHOST, GLUETUN_PROXY_PORT)),

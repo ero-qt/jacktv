@@ -1,10 +1,12 @@
 mod accounts;
 mod apps;
+mod cause;
 mod hex;
 mod http;
 mod links;
 mod page;
 mod private_file;
+mod report;
 mod sessions;
 mod setup;
 mod system;
@@ -68,6 +70,8 @@ struct Service {
 
 pub struct Settings {
     pub data_dir: PathBuf,
+    /// Folder that systemd writes the last log lines of each stopped unit to.
+    pub log_dir: PathBuf,
     /// The server's own address on the internet.
     pub public_ip: Option<Ipv4Addr>,
     pub gluetun_control: SocketAddr,
@@ -97,6 +101,7 @@ pub fn app(settings: Settings, system: impl System) -> Router {
         .route("/me", get(show_account))
         .route("/vpn/file", put(save_vpn_file))
         .route("/vpn/status", get(show_vpn_status))
+        .route("/vpn/report", get(show_report))
         .route("/apps/start", post(start_apps))
         .fallback(|| async { StatusCode::NOT_FOUND })
         .layer(map_response(forbid_caching))
@@ -264,6 +269,18 @@ async fn show_vpn_status(
 
     match service.setup.status() {
         Some(status) => Ok((cookies, Json(status))),
+        None => Err((StatusCode::NOT_FOUND, cookies).into()),
+    }
+}
+
+async fn show_report(
+    State(service): State<Arc<Service>>,
+    cookies: CookieJar,
+) -> response::Result<(CookieJar, String)> {
+    let cookies = visit_as_admin(&service, cookies).await?;
+
+    match service.setup.report() {
+        Some(report) => Ok((cookies, report)),
         None => Err((StatusCode::NOT_FOUND, cookies).into()),
     }
 }

@@ -57,21 +57,91 @@ const stepTexts = {
   },
 };
 
+// addresses of the requests, all other actions send theirs to Gluetun's control server
+const requestTargets: Partial<Record<ActionName, string>> = {
+  request_through_vpn: '/whoami',
+  request_without_tunnel: '/whoami',
+  request_health: '/healthz',
+};
+
+const causeTexts: {
+  [Type in Cause['type']]: (
+    cause: Extract<Cause, { type: Type }>,
+    status: VpnStatus,
+    step: VpnStep,
+  ) => string;
+} = {
+  exit_code: ({ unit, code }) => `${unit}: exit code ${code}`,
+  signal: ({ unit, signal }) => `${unit}: signal ${signal}`,
+  start_limit: ({ unit }) => `${unit}: start limit hit`,
+  start_timeout: ({ unit, seconds }) => {
+    // systemd doesn't wait for JackUI's health check
+    const state = unit === 'jacktv-jackui' ? 'started' : 'healthy';
+    return seconds === null
+      ? `${unit}: not ${state} in time`
+      : `${unit}: not ${state} after ${seconds} s`;
+  },
+  unit_result: ({ unit, result }) => `${unit}: result ${result}`,
+  not_running: ({ unit }) => `${unit}: not running`,
+  not_allowed: (_, status, step) =>
+    `${actionText(status, step)}: denied by polkit`,
+  systemctl: ({ error }) => `systemctl: ${error}`,
+  http_status: (cause, _, step) =>
+    requestText(step, `status ${cause.status}`, cause.seconds),
+  no_answer: ({ seconds }, _, step) => requestText(step, 'no answer', seconds),
+  connection_refused: ({ seconds }, _, step) =>
+    requestText(step, 'connection refused', seconds),
+  connection_failed: ({ error, seconds }, _, step) =>
+    requestText(step, error, seconds),
+  invalid_answer: ({ seconds }, _, step) =>
+    requestText(
+      step,
+      requestTarget(step) === '/whoami'
+        ? 'answer isn’t an IPv4 address'
+        : 'invalid answer',
+      seconds,
+    ),
+  tunnel_status: ({ status }) => `tunnel status ${status}`,
+  file: ({ operation, file, error }) => `can’t ${operation} ${file}: ${error}`,
+  no_api_key: ({ file }) => `no API key in ${file}`,
+};
+
 const failureTexts = {
-  no_connection: failedActionText,
+  no_connection: causeText,
   address_not_hidden: ({ public_ip }: VpnStatus) =>
     `the VPN doesn’t hide ${public_ip}`,
   kill_switch_failed: () => 'traffic gets out without the tunnel',
   server_not_found: ({ server }: VpnStatus) => `can’t find ${server}`,
   no_public_ip: () => 'JACKTV_PUBLIC_IP isn’t an IPv4 address',
-  internal: () => 'server error',
-  app_not_started: failedActionText,
+  internal: causeText,
+  app_not_started: causeText,
 };
+
+type ActionName = keyof typeof actionTexts;
+
+/** Describes what went wrong during an action, only for some reasons. */
+export type Cause =
+  | { type: 'exit_code'; unit: string; code: number }
+  | { type: 'signal'; unit: string; signal: number }
+  | { type: 'start_limit'; unit: string }
+  | { type: 'start_timeout'; unit: string; seconds: number | null }
+  | { type: 'unit_result'; unit: string; result: string }
+  | { type: 'not_running'; unit: string }
+  | { type: 'not_allowed' }
+  | { type: 'systemctl'; error: string }
+  | { type: 'http_status'; status: number; seconds: number | null }
+  | { type: 'no_answer'; seconds: number }
+  | { type: 'connection_refused'; seconds: number | null }
+  | { type: 'connection_failed'; error: string; seconds: number | null }
+  | { type: 'invalid_answer'; seconds: number | null }
+  | { type: 'tunnel_status'; status: string }
+  | { type: 'file'; operation: string; file: string; error: string }
+  | { type: 'no_api_key'; file: string };
 
 export interface VpnStep {
   name: (typeof stepNames)[number];
   state: 'waiting' | 'running' | 'done' | 'failed';
-  action: keyof typeof actionTexts | null;
+  action: ActionName | null;
   milliseconds: number;
 }
 
@@ -79,6 +149,7 @@ export interface VpnStatus {
   status: (typeof runStates)[number];
   /** Only for a failed run. */
   reason?: keyof typeof failureTexts;
+  cause?: Cause;
   /** Name or address of the VPN server. */
   server: string | null;
   public_ip: string | null;
@@ -90,6 +161,7 @@ export type StatusResult = VpnStatus | 'not_saved' | 'logged_out';
 export type SaveResult =
   'saved' | 'logged_out' | 'too_large' | { missing: VpnKey[] };
 export type StartResult = 'started' | 'logged_out';
+export type ReportResult = { report: string } | 'outdated' | 'logged_out';
 
 export async function readVpnStatus(): Promise<StatusResult> {
   const request = 'GET /api/vpn/status';
@@ -121,8 +193,8 @@ export function stepDetail(status: VpnStatus, step: VpnStep): string {
   if (step.state === 'done') {
     return stepTexts[step.name].result(status);
   }
-  return hasFailed(status, step)
-    ? failedActionText(status, step)
+  return hasFailed(status, step) && status.reason
+    ? failureTexts[status.reason](status, step)
     : actionText(status, step);
 }
 
@@ -147,13 +219,9 @@ export function failureText(status: VpnStatus): string | undefined {
   );
 }
 
-/** Counts the saved file and the finished steps, up to 6. Returns 0 for a failed VPN test because it needs a new file. */
-export function countSuccesses(status: VpnStatus): number {
-  if (status.status === 'failed' && !appFailed(status)) {
-    return 0;
-  }
-
-  return 1 + status.steps.filter(({ state }) => state === 'done').length;
+/** Counts the saved file and the finished steps, up to 6. */
+export function countSuccesses({ steps }: VpnStatus): number {
+  return 1 + steps.filter(({ state }) => state === 'done').length;
 }
 
 export async function saveVpnFile(content: ArrayBuffer): Promise<SaveResult> {
@@ -194,16 +262,70 @@ export async function startApps(): Promise<StartResult> {
   }
 }
 
+/** Reads the report of the latest run. There is none if a new run has started since then. */
+export async function readReport(): Promise<ReportResult> {
+  const request = 'GET /api/vpn/report';
+  const response = await send(request);
+
+  switch (response.status) {
+    case 200: {
+      const report = await response.text().catch(() => null);
+      if (report === null) {
+        throw serverError(request, response);
+      }
+      return { report };
+    }
+    case 401:
+      return 'logged_out';
+    case 404:
+      return 'outdated';
+    default:
+      throw serverError(request, response);
+  }
+}
+
 function actionText(status: VpnStatus, { action }: VpnStep): string {
   return action ? actionTexts[action](status) : '';
 }
 
-function failedActionText(status: VpnStatus, step: VpnStep): string {
-  return `${actionText(status, step)} failed`;
+function causeText(status: VpnStatus, step: VpnStep): string {
+  const { cause } = status;
+  if (!cause) {
+    return '';
+  }
+
+  // TypeScript can't connect the type of the cause with the function for it
+  const text = causeTexts[cause.type] as (
+    cause: Cause,
+    status: VpnStatus,
+    step: VpnStep,
+  ) => string;
+  return text(cause, status, step);
+}
+
+function requestTarget({ action }: VpnStep): string {
+  return (action && requestTargets[action]) ?? '/v1/vpn/status';
+}
+
+function requestText(
+  step: VpnStep,
+  result: string,
+  seconds: number | null,
+): string {
+  const text = `${requestTarget(step)}: ${result}`;
+
+  return seconds === null ? text : `${text} for ${seconds} s`;
+}
+
+function hasCause(reason: string, cause: any): boolean {
+  return (
+    failureTexts[reason as keyof typeof failureTexts] !== causeText ||
+    Object.hasOwn(causeTexts, cause?.type ?? '')
+  );
 }
 
 function isVpnStatus(answer: any): answer is VpnStatus {
-  const { status, reason, steps } = answer ?? {};
+  const { status, reason, cause, steps } = answer ?? {};
 
   return (
     runStates.includes(status) &&
@@ -216,6 +338,7 @@ function isVpnStatus(answer: any): answer is VpnStatus {
     ) &&
     (status !== 'failed' ||
       (Object.hasOwn(failureTexts, reason) &&
+        hasCause(reason, cause) &&
         steps.some(({ state }) => state === 'failed')))
   );
 }

@@ -79,7 +79,7 @@ jobs:
         working-directory: web
         run: npm run build
       - name: test the service
-        run: cargo test --locked --release --package server --test service
+        run: cargo test --locked --release --package server
 
   test:
     name: test ${{ matrix.system.name }} on ${{ matrix.machine.arch }}

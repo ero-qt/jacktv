@@ -14,6 +14,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/2.0.0/),
 - Added a form for the VPN's WireGuard file to the setup page. Only admins can add the file.
 - Added a VPN test to the setup page. After the file is saved, `jacktv` connects the VPN and checks that the VPN hides the server's address and that the kill switch blocks traffic without the tunnel. The page shows the current action, the result and the time of each step.
 - Added the start of Jackett, Postgres and JackUI after the VPN has passed its test. The setup page shows the steps `Start Jackett` and `Start JackUI` and has a `Try again` button for an app that doesn't start.
+- Added the cause of a failed step to the setup page, like the exit code of a unit, the HTTP status of a request or a time limit.
+- Added a report for a failed run, which an admin can copy from the setup page. It has the versions, the failed step, its cause and the last log lines of the unit. Passwords, keys, account names and IP addresses are replaced.
+- Added log files in `/run/jacktv`, which each unit writes when it stops.
 - Added `/var/lib/jacktv/jackett_api_key.txt`, which Jackett takes its API key from.
 - Added a polkit rule that lets the user `jacktv` start and stop the units of the VPN and the apps.
 - Added TV noise to the setup page while it logs in, creates an account, saves the VPN file, tests the VPN or starts the apps.

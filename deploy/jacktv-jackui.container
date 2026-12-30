@@ -17,3 +17,6 @@ Environment=JACKUI_PG_HOST=localhost
 
 # uses the stop time from JackUI's docker-compose.yml because JackUI finishes its uploads and transfers first
 StopTimeout=75
+
+[Service]
+ExecStopPost=-/usr/bin/systemd-run --quiet --collect --wait --property=StandardOutput=truncate:/run/jacktv/%N.log journalctl --unit=%n --identifier=%N --invocation=${INVOCATION_ID} --lines=100 --output=short-iso --no-hostname

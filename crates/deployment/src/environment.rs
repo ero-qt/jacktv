@@ -117,11 +117,13 @@ impl Environment {
         run_ok(&self.container, command)
     }
 
-    /// Adds the user `jacktv` and the polkit rule that lets it start the units.
+    /// Adds the user `jacktv`, its folder for logs and the polkit rule that lets it start the units.
     pub fn add_jacktv_user(&self) {
         self.run_ok(
             "useradd --system jacktv
              chown -R jacktv: /var/lib/jacktv
+             install -D -m 644 /etc/containers/systemd/50-jacktv.conf /etc/tmpfiles.d/50-jacktv.conf
+             systemd-tmpfiles --create 50-jacktv.conf
              install -m 644 /etc/containers/systemd/50-jacktv.rules /etc/polkit-1/rules.d
              systemctl restart polkit",
         );

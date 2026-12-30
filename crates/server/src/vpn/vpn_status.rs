@@ -1,7 +1,21 @@
-use std::net::Ipv4Addr;
+use std::{
+    net::{Ipv4Addr, SocketAddr},
+    time::SystemTime,
+};
 
 use serde::Serialize;
+use serde_json::json;
 use tokio::time::Instant;
+
+use super::{
+    VPN_UNIT,
+    gluetun::{STATUS_PATH, TunnelStatus, WHOAMI_PATH},
+};
+use crate::{
+    apps::{HEALTH_PATH, JACKETT_UNIT, JACKUI_UNIT, POSTGRES_UNIT},
+    cause::Cause,
+    system::{IGNORE_REQUIREMENTS, short_name},
+};
 
 /// Progress and results of 1 run, which tests the VPN and starts the apps.
 #[derive(Clone, Serialize)]
@@ -10,10 +24,15 @@ pub(crate) struct VpnStatus {
     state: RunState,
     /// Name or address of the VPN server.
     pub(super) server: Option<String>,
-    pub(super) public_ip: Option<Ipv4Addr>,
+    pub(crate) public_ip: Option<Ipv4Addr>,
     /// Address that websites see through the VPN.
-    pub(super) vpn_address: Option<Ipv4Addr>,
-    steps: [Step; 5],
+    pub(crate) vpn_address: Option<Ipv4Addr>,
+    pub(crate) steps: [Step; 5],
+    /// Start times of the units in this run. The names don't have the suffix `.service`.
+    #[serde(skip)]
+    pub(crate) unit_starts: Vec<(&'static str, SystemTime)>,
+    #[serde(skip)]
+    pub(crate) report: Option<String>,
     #[serde(skip)]
     current: usize,
     #[serde(skip)]
@@ -31,26 +50,26 @@ enum RunState {
 #[derive(Clone, Serialize)]
 #[serde(tag = "reason", rename_all = "snake_case")]
 pub(crate) enum Failure {
-    NoConnection,
+    NoConnection { cause: Cause },
     AddressNotHidden,
     KillSwitchFailed,
     ServerNotFound,
     NoPublicIp,
-    AppNotStarted,
-    Internal,
+    AppNotStarted { cause: Cause },
+    Internal { cause: Cause },
 }
 
 #[derive(Clone, Serialize)]
-struct Step {
-    name: StepName,
-    state: StepState,
-    action: Option<Action>,
-    milliseconds: u128,
+pub(crate) struct Step {
+    pub(crate) name: StepName,
+    pub(crate) state: StepState,
+    pub(crate) action: Option<Action>,
+    pub(crate) milliseconds: u128,
 }
 
 #[derive(Clone, Copy, Serialize)]
 #[serde(rename_all = "snake_case")]
-enum StepName {
+pub(crate) enum StepName {
     StartGluetun,
     CheckAddress,
     CheckKillSwitch,
@@ -60,7 +79,7 @@ enum StepName {
 
 #[derive(Clone, Copy, Serialize)]
 #[serde(rename_all = "snake_case")]
-enum StepState {
+pub(crate) enum StepState {
     Waiting,
     Running,
     Done,
@@ -81,6 +100,60 @@ pub(crate) enum Action {
     StartPostgres,
     StartJackui,
     RequestHealth,
+}
+
+impl Failure {
+    pub(crate) fn cause(&self) -> Option<&Cause> {
+        match self {
+            Self::NoConnection { cause }
+            | Self::AppNotStarted { cause }
+            | Self::Internal { cause } => Some(cause),
+            Self::AddressNotHidden
+            | Self::KillSwitchFailed
+            | Self::ServerNotFound
+            | Self::NoPublicIp => None,
+        }
+    }
+}
+
+impl Action {
+    /// Returns the command or request with placeholders for private values.
+    pub(crate) fn command(self, jackui: SocketAddr) -> String {
+        let systemctl = |verb| {
+            let unit = self.unit().unwrap_or_default();
+            format!("systemctl {verb} {unit}")
+        };
+        let set_tunnel =
+            |status: TunnelStatus| format!("PUT {STATUS_PATH} {}", json!({ "status": status }));
+        let request_whoami = |route| format!("GET http://<server address>{WHOAMI_PATH} {route}");
+
+        match self {
+            Self::LookUpServer => "look up <VPN server>".to_owned(),
+            Self::StopUnit => systemctl("stop"),
+            Self::StartUnit => systemctl("start"),
+            Self::RequestThroughVpn => request_whoami("through the VPN"),
+            Self::StopTunnel => set_tunnel(TunnelStatus::Stopped),
+            Self::RequestWithoutTunnel => request_whoami("without the tunnel"),
+            Self::StartTunnel => set_tunnel(TunnelStatus::Running),
+            Self::StartJackett | Self::StartPostgres | Self::StartJackui => {
+                systemctl(&format!("start {IGNORE_REQUIREMENTS}"))
+            }
+            Self::RequestHealth => format!("GET http://{jackui}{HEALTH_PATH}"),
+        }
+    }
+
+    /// Returns the unit that the action is about, without the suffix `.service`.
+    pub(crate) fn unit(self) -> Option<&'static str> {
+        let unit = match self {
+            Self::LookUpServer => return None,
+            Self::StartJackett => JACKETT_UNIT,
+            Self::StartPostgres => POSTGRES_UNIT,
+            Self::StartJackui | Self::RequestHealth => JACKUI_UNIT,
+            _ => VPN_UNIT,
+        };
+
+        Some(short_name(unit))
+    }
 }
 
 impl VpnStatus {
@@ -107,6 +180,8 @@ impl VpnStatus {
             public_ip: None,
             vpn_address: None,
             steps,
+            unit_starts: Vec::new(),
+            report: None,
             current: 0,
             current_start: Instant::now(),
         }
@@ -138,8 +213,15 @@ impl VpnStatus {
         self.steps[self.current].state = StepState::Failed;
     }
 
-    pub(crate) fn fail(&mut self, failure: Failure) {
+    pub(crate) fn fail(&mut self, failure: Failure, report: String) {
         self.state = RunState::Failed(failure);
+        self.report = Some(report);
+    }
+
+    pub(crate) fn failed_step(&self) -> Option<&Step> {
+        self.steps
+            .iter()
+            .find(|step| matches!(step.state, StepState::Failed))
     }
 
     /// Updates the time of the current step if it still runs.

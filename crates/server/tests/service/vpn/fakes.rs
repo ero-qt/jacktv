@@ -1,7 +1,10 @@
 use std::{
-    io,
+    collections::HashSet,
+    fs, io,
     net::{IpAddr, Ipv4Addr, SocketAddr},
-    path::Path,
+    os::unix::process::ExitStatusExt,
+    path::{Path, PathBuf},
+    process::{ExitStatus, Output},
     sync::{Arc, Mutex, MutexGuard},
     time::Duration,
 };
@@ -33,8 +36,17 @@ pub(super) struct Behavior {
     pub(super) start: fn() -> io::Result<bool>,
     /// Returns whether an app starts, from its unit and the number of the attempt.
     pub(super) start_app: fn(&str, usize) -> io::Result<bool>,
+    /// Error output of a failed `systemctl`.
+    pub(super) stderr: &'static str,
+    /// Returns the properties of a unit. `None` returns those of a unit that runs, or exits with
+    /// code 1 if its start fails.
+    pub(super) show_unit: fn(&str) -> Option<&'static str>,
+    /// Returns the log that systemd writes when a unit stops or doesn't start.
+    pub(super) log: fn(&str) -> Option<String>,
     /// Returns JackUI's response from the time since its start. JackUI doesn't respond for `None`.
     pub(super) health: fn(Duration) -> Option<String>,
+    /// Returns the output of `podman --version`.
+    pub(super) podman: fn() -> io::Result<String>,
     pub(super) lookup: fn() -> io::Result<Vec<IpAddr>>,
     /// Status and body that the control server returns for `GET /v1/vpn/status`.
     pub(super) vpn_status: (u16, &'static str),
@@ -57,7 +69,11 @@ impl Default for Behavior {
             stop: || Ok(true),
             start: || Ok(true),
             start_app: |_, _| Ok(true),
+            stderr: "Job for the unit failed because the control process exited with error code.\n",
+            show_unit: |_| None,
+            log: |_| None,
             health: |_| Some(ok("")),
+            podman: || Ok("podman version 5.4.2\n".to_owned()),
             lookup: || {
                 Ok(vec![
                     "2001:db8::7".parse().unwrap(),
@@ -107,6 +123,8 @@ pub(super) struct FakeSystem {
     calls: Arc<Mutex<Vec<String>>>,
     tunnel: Arc<Mutex<Tunnel>>,
     jackui_start: Arc<Mutex<Option<Instant>>>,
+    failed_units: Arc<Mutex<HashSet<&'static str>>>,
+    log_dir: Arc<Mutex<PathBuf>>,
 }
 
 impl FakeSystem {
@@ -125,6 +143,8 @@ impl FakeSystem {
             calls: Arc::default(),
             tunnel: Arc::new(Mutex::new(Tunnel::Fresh)),
             jackui_start: Arc::default(),
+            failed_units: Arc::default(),
+            log_dir: Arc::default(),
         };
 
         let control = Router::new()
@@ -138,8 +158,13 @@ impl FakeSystem {
     }
 
     pub(super) fn settings(&self, data_dir: &Path) -> Settings {
+        let log_dir = data_dir.join("logs");
+        fs::create_dir_all(&log_dir).unwrap();
+        self.log_dir.lock().unwrap().clone_from(&log_dir);
+
         Settings {
             data_dir: data_dir.to_path_buf(),
+            log_dir,
             public_ip: Some(PUBLIC_IP),
             gluetun_control: self.control,
             gluetun_proxy: self.proxy,
@@ -249,20 +274,55 @@ fn has_key(headers: &HeaderMap) -> bool {
         .is_some_and(|key| key == CONTROL_KEY)
 }
 
+impl FakeSystem {
+    fn write_log(&self, unit: &str) {
+        if let Some(log) = (self.behavior.log)(unit) {
+            let file = unit.replace(".service", ".log");
+            // the clock of the file system can be some milliseconds late
+            std::thread::sleep(Duration::from_millis(20));
+            fs::write(self.log_dir.lock().unwrap().join(file), log).unwrap();
+        }
+    }
+
+    fn end_start(&self, unit: &'static str, result: io::Result<bool>) -> io::Result<Output> {
+        let mut failed_units = self.failed_units.lock().unwrap();
+        if matches!(result, Ok(true)) {
+            failed_units.remove(unit);
+        } else {
+            failed_units.insert(unit);
+            self.write_log(unit);
+        }
+
+        self.end_command(result)
+    }
+
+    fn end_command(&self, result: io::Result<bool>) -> io::Result<Output> {
+        let succeeded = result?;
+
+        Ok(Output {
+            // the exit code is in the second byte
+            status: ExitStatus::from_raw(if succeeded { 0 } else { 1 << 8 }),
+            stdout: Vec::new(),
+            stderr: if succeeded { "" } else { self.behavior.stderr }.into(),
+        })
+    }
+}
+
 impl System for FakeSystem {
-    async fn systemctl(&self, verb: &'static str, unit: &'static str) -> io::Result<bool> {
+    async fn systemctl(&self, verb: &'static str, unit: &'static str) -> io::Result<Output> {
         self.calls().push(format!("{verb} {unit}"));
         sleep(self.behavior.delay).await;
         if verb == "stop" {
-            return (self.behavior.stop)();
+            self.write_log(unit);
+            return self.end_command((self.behavior.stop)());
         }
 
         self.starts.acquire().await.unwrap().forget();
         *self.tunnel.lock().unwrap() = Tunnel::Fresh;
-        (self.behavior.start)()
+        self.end_start(unit, (self.behavior.start)())
     }
 
-    async fn start_app(&self, unit: &'static str) -> io::Result<bool> {
+    async fn start_app(&self, unit: &'static str) -> io::Result<Output> {
         let call = format!("start {unit}");
         self.calls().push(call.clone());
         let attempt = self.calls().iter().filter(|name| **name == call).count();
@@ -272,12 +332,32 @@ impl System for FakeSystem {
         if unit == JACKUI_UNIT {
             *self.jackui_start.lock().unwrap() = Some(Instant::now());
         }
-        (self.behavior.start_app)(unit, attempt)
+        self.end_start(unit, (self.behavior.start_app)(unit, attempt))
+    }
+
+    async fn show_unit(&self, unit: &'static str) -> io::Result<String> {
+        let default = if self.failed_units.lock().unwrap().contains(unit) {
+            "ActiveState=failed\nResult=exit-code\nExecMainCode=1\nExecMainStatus=1\n"
+        } else {
+            "ActiveState=active\nResult=success\nExecMainCode=0\nExecMainStatus=0\n"
+        };
+
+        Ok((self.behavior.show_unit)(unit)
+            .unwrap_or(default)
+            .to_owned())
     }
 
     async fn find_addresses(&self, host: &str) -> io::Result<Vec<IpAddr>> {
         self.calls().push(format!("lookup {host}"));
         sleep(self.behavior.delay).await;
         (self.behavior.lookup)()
+    }
+
+    fn read_os_release(&self) -> io::Result<String> {
+        Ok("NAME=\"Example\"\nPRETTY_NAME=\"Example Linux 13\"\n".to_owned())
+    }
+
+    async fn show_podman_version(&self) -> io::Result<String> {
+        (self.behavior.podman)()
     }
 }

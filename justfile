@@ -25,7 +25,7 @@ test system='':
 test-setup-page:
     npm --prefix web test
     npm --prefix web run build
-    cargo test --locked --release --package server --test service
+    cargo test --locked --release --package server
 
 [private]
 test-units system: build

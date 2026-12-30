@@ -105,6 +105,10 @@ impl Program<'_> {
         self.request(&format!("{URL}/api/vpn/status"))
     }
 
+    pub fn report(&self) -> String {
+        self.request(&format!("{URL}/api/vpn/report"))
+    }
+
     // sends the cookie by hand because curl doesn't send `Secure` cookies to an `http://` address
     fn request(&self, arguments: &str) -> String {
         self.environment.run_ok(&format!(

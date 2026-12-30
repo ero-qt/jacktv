@@ -1,12 +1,15 @@
+mod unit_failure;
+
 use std::{
-    io,
     sync::{Arc, Mutex, MutexGuard, PoisonError},
+    time::SystemTime,
 };
 
 use tokio::{select, sync::watch};
 
 use crate::{
-    Settings, System,
+    Settings, System, report,
+    system::short_name,
     vpn::{Action, VPN_FILE, VPN_UNIT, VpnStatus},
 };
 
@@ -69,6 +72,11 @@ impl Setup {
         ran_before
     }
 
+    /// Returns `None` unless the latest run has failed.
+    pub(crate) fn report(&self) -> Option<String> {
+        lock(&self.state).status.as_ref()?.report.clone()
+    }
+
     /// Returns `None` before the first run.
     pub(crate) fn status(&self) -> Option<VpnStatus> {
         let mut status = lock(&self.state).status.clone()?;
@@ -107,7 +115,7 @@ impl<S: System> Worker<S> {
         let failure = if let Err(failure) = self.test_vpn(run).await {
             self.update(run, VpnStatus::fail_step);
             // the apps of an earlier run stop with the VPN's unit unless its stop fails
-            if !self.systemctl("stop", VPN_UNIT).await {
+            if self.stop_unit(VPN_UNIT).await.is_err() {
                 self.stop_apps().await;
             }
             failure
@@ -119,15 +127,24 @@ impl<S: System> Worker<S> {
             return;
         };
 
-        self.update(run, |status| status.fail(failure));
-    }
-
-    pub(crate) async fn systemctl(&self, verb: &'static str, unit: &'static str) -> bool {
-        has_succeeded(self.system.systemctl(verb, unit).await)
+        let status = lock(&self.state).status.clone();
+        if let Some(status) = status {
+            let report = report::write(&status, &failure, &self.settings, &self.system).await;
+            self.update(run, |status| status.fail(failure, report));
+        }
     }
 
     pub(crate) fn set_action(&self, run: u64, action: Action) {
         self.update(run, |status| status.set_action(action));
+    }
+
+    /// Remembers when a unit starts because the report leaves out older logs.
+    pub(crate) fn note_start(&self, run: u64, unit: &'static str) {
+        self.update(run, |status| {
+            status
+                .unit_starts
+                .push((short_name(unit), SystemTime::now()));
+        });
     }
 
     /// Changes the status unless a newer run has started.
@@ -140,12 +157,4 @@ impl<S: System> Worker<S> {
             change(status);
         }
     }
-}
-
-/// Logs the error if `systemctl` didn't run.
-pub(crate) fn has_succeeded(result: io::Result<bool>) -> bool {
-    result.unwrap_or_else(|error| {
-        eprintln!("can't run systemctl: {error}");
-        false
-    })
 }
