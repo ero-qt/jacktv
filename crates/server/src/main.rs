@@ -4,9 +4,11 @@ use std::{
     io::{self, ErrorKind},
     net::{Ipv4Addr, SocketAddr},
     os::unix::fs::PermissionsExt,
-    path::PathBuf,
+    path::{Path, PathBuf},
+    process::ExitCode,
 };
 
+use clap::{Parser, Subcommand};
 use server::{LocalSystem, Settings};
 use tokio::net::UnixListener;
 
@@ -17,8 +19,38 @@ const GLUETUN_CONTROL_PORT: u16 = 8000;
 const GLUETUN_PROXY_PORT: u16 = 8888;
 const JACKUI_PORT: u16 = 8989;
 
+/// Serve jacktv's setup page
+#[derive(Parser)]
+struct Arguments {
+    #[command(subcommand)]
+    command: Option<Command>,
+}
+
+#[derive(Subcommand)]
+enum Command {
+    /// Create the user, passwords and keys that jacktv needs
+    Install,
+}
+
+fn main() -> io::Result<ExitCode> {
+    match Arguments::parse().command {
+        None => serve().map(|()| ExitCode::SUCCESS),
+        Some(Command::Install) => Ok(install()),
+    }
+}
+
+fn install() -> ExitCode {
+    match server::install(Path::new(DATA_DIR), &mut |line| println!("{line}")) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => {
+            eprintln!("error: {error}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
 #[tokio::main(flavor = "current_thread")]
-async fn main() -> io::Result<()> {
+async fn serve() -> io::Result<()> {
     let public_ip = env::var("JACKTV_PUBLIC_IP")
         .ok()
         .and_then(|address| address.parse().ok());

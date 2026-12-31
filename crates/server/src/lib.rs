@@ -3,6 +3,7 @@ mod apps;
 mod cause;
 mod hex;
 mod http;
+mod install;
 mod links;
 mod login_tries;
 mod page;
@@ -37,6 +38,7 @@ use tokio::{task::spawn_blocking, time::sleep};
 
 pub use accounts::ACCOUNTS_FILE;
 use accounts::{Accounts, Profile};
+pub use install::install;
 pub use links::LINKS_DIR;
 use login_tries::{LoginTries, caller_address};
 use page::show_file;

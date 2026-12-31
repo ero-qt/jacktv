@@ -14,7 +14,7 @@ use std::{
 };
 
 use crate::private_file;
-pub(crate) use gluetun::{ENV_FILE, TunnelStatus};
+pub(crate) use gluetun::{ENV_FILE, KEY_VARIABLE, TunnelStatus};
 pub(crate) use vpn_status::{Action, Failure, VpnStatus};
 pub(crate) use vpn_test::VPN_UNIT;
 

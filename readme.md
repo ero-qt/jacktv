@@ -44,13 +44,23 @@ TCP ports 80 and 443 have to be reachable from the internet. The other services 
 
 The units need Podman 5.4 or newer. They are tested on Debian 13 and Ubuntu 26.04 on x86-64. Install `polkitd` too, and `catatonit` if you install Podman with `--no-install-recommends`.
 
+## Build
+
+You need [Rust](https://rust-lang.org), [Node.js](https://nodejs.org) 26 and [just](https://just.systems) to build `jacktv`.
+
+```sh
+just setup  # installs the web packages
+just build
+sudo install target/release/jacktv /usr/local/bin
+```
+
 ## Configure
 
 ```sh
-sudo install -d -m 700 /var/lib/jacktv /var/lib/jacktv/wireguard
+sudo jacktv install
 ```
 
-Put these variables in the `.env` files in `/var/lib/jacktv`:
+This creates the user `jacktv` and the folder `/var/lib/jacktv` with random passwords and keys. Only root and `jacktv` can open the folder. If you run the command again, it only adds what's missing. Only 1 `jacktv install` can run at a time.
 
 | File | Variable | Value |
 |---|---|---|
@@ -61,10 +71,16 @@ Put these variables in the `.env` files in `/var/lib/jacktv`:
 | `jackui.env` | `JACKUI_JWT_SECRET` | at least 32 random characters |
 | `jackui.env` | `JACKETT_API_KEY` | same key as in [`jackett_api_key.txt`](#jacketts-api-key) |
 
+You can add your own variables to the files. If the database password or Jackett's key is different in 2 files, `sudo jacktv install` copies the value from `jackui.env` to the other file. It keeps the old database password as a comment in `postgres.env` because a database that already exists still uses the password from its first start.
+
 > [!IMPORTANT]
 > Without `HTTP_CONTROL_SERVER_AUTH_DEFAULT_ROLE`, every program on the server can stop the VPN through port 8000.
 
-Save the WireGuard config of your VPN provider as `/var/lib/jacktv/wireguard/wg0.conf` or add it as an admin on the [setup page](#setup-page).
+Add the WireGuard config of your VPN provider as an admin on the [setup page](#setup-page) or save it as `wg0.conf`:
+
+```sh
+sudo install -o jacktv -g jacktv -m 600 wg0.conf /var/lib/jacktv/wireguard
+```
 
 Gluetun uses `gluetun.conf` instead of `wg0.conf` if both exist in the folder. `jacktv` writes `gluetun.conf` for each [VPN test](#vpn-test), so restart `jacktv` after you change `wg0.conf` yourself. `Endpoint` only has to be an IP address if you start the units without `jacktv` and `gluetun.conf` doesn't exist.
 
@@ -78,12 +94,6 @@ echo 'JACKTV_PUBLIC_IP=203.0.113.5' | sudo tee /etc/jacktv/env > /dev/null
 Restart `jacktv` and `jacktv-caddy` after you change the address because they only read it when they start.
 
 ### Jackett's API key
-
-```sh
-key=$(od -An -v -N16 -tx1 /dev/urandom | tr -d ' \n')
-printf %s "$key" | sudo install -m 644 /dev/stdin /var/lib/jacktv/jackett_api_key.txt
-printf '\nJACKETT_API_KEY=%s\n' "$key" | sudo tee -a /var/lib/jacktv/jackui.env > /dev/null
-```
 
 - `jackett_api_key.txt` has to end without a line break because Jackett would use the line break as part of the key.
 - The file has mode 644 because Jackett reads it as another user. Other users on the server can't read it because `/var/lib/jacktv` has mode 700.
@@ -123,20 +133,7 @@ Only `jacktv` and `jacktv-caddy` start at boot. `jacktv` then tests the VPN and 
 
 ## Setup page
 
-You create an account on the setup page with a one-time link and log in there with its name and password. The first account is an admin and can add the VPN's WireGuard file there. You need [Rust](https://rust-lang.org), [Node.js](https://nodejs.org) 26 and [just](https://just.systems) to build `jacktv`.
-
-```sh
-just setup  # installs the web packages
-just build
-sudo install target/release/jacktv /usr/local/bin
-```
-
-Create the user `jacktv` and give it access to `/var/lib/jacktv`:
-
-```sh
-sudo useradd --system jacktv
-sudo chown -R jacktv: /var/lib/jacktv
-```
+You create an account on the setup page with a one-time link and log in there with its name and password. The first account is an admin and can add the VPN's WireGuard file there.
 
 Create the folder for the [log files](#log-files) and the folder for [`jacktv`'s socket](#ports). Caddy needs the folder for the socket before it starts:
 

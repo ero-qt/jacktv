@@ -9,11 +9,11 @@ use std::{
 use crate::{
     ACCOUNTS_FILE, GLUETUN_FILE, Settings, VPN_FILE,
     accounts::read_names,
+    install::{JACKETT_KEY_FILE, JACKUI_ENV_FILE, POSTGRES_ENV_FILE},
     vpn::{ENV_FILE, VpnStatus},
 };
 
-const JACKETT_KEY_FILE: &str = "jackett_api_key.txt";
-const ENV_FILES: [&str; 3] = [ENV_FILE, "postgres.env", "jackui.env"];
+const ENV_FILES: [&str; 3] = [ENV_FILE, POSTGRES_ENV_FILE, JACKUI_ENV_FILE];
 
 /// Length of the pieces that are searched for, because a log can have a value cut off or split.
 const PIECE_LENGTH: usize = 8;

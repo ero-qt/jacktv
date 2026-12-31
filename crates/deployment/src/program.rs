@@ -3,7 +3,7 @@ use std::{env, process::Command, time::Duration};
 use testcontainers::{Container, CopyTargetOptions, GenericImage, ImageExt};
 
 use super::{
-    Environment, repo_path,
+    Environment, Output, repo_path,
     vpn_server::{EXIT_ADDRESS, start_whoami_server},
     wait_until,
 };
@@ -40,6 +40,19 @@ impl Environment {
         environment.run_ok("rm /var/lib/jacktv/wireguard/wg0.conf");
 
         environment
+    }
+
+    /// Boots the server with the release build of `jacktv` and without its user and files.
+    pub fn boot_before_install(image: &GenericImage) -> Self {
+        let environment = Self::boot_with_program(image);
+        environment.run_ok("userdel jacktv; rm -r /var/lib/jacktv");
+
+        environment
+    }
+
+    pub fn run_install_as(&self, user: &str) -> Output {
+        // starts the program through `ld.so` like `run_program_as_unit`
+        self.run_as(user, &format!("/usr/bin/ld.so {PROGRAM} install"))
     }
 
     /// Starts `jacktv` as its own user and creates the admin.

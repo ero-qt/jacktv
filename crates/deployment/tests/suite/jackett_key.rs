@@ -1,6 +1,4 @@
-use std::fs;
-
-use deployment::{Environment, repo_path};
+use deployment::Environment;
 
 use super::IMAGE;
 
@@ -23,31 +21,6 @@ mod new_volume {
         assert!(!environment.jackett_accepts_key("other"));
         let other_user = environment.run_as("nobody", &format!("cat {KEY_FILE}"));
         assert_ne!(other_user.status, 0);
-    }
-}
-
-mod readme_commands {
-    use super::*;
-
-    #[test]
-    fn create_key() {
-        let readme = fs::read_to_string(repo_path("readme.md")).unwrap();
-        let (_, section) = readme.split_once("### Jackett's API key").unwrap();
-        let commands = section.split("```").nth(1).unwrap();
-        // the test server doesn't have `sudo`
-        let commands = commands.strip_prefix("sh\n").unwrap().replace("sudo ", "");
-        let environment = Environment::boot(&IMAGE);
-        environment.run_ok(&format!(
-            "rm {KEY_FILE}
-             sed -i /^JACKETT_API_KEY=/d /var/lib/jacktv/jackui.env"
-        ));
-
-        environment.run_ok(&commands);
-
-        start_jackett(&environment);
-        let key = environment.run_ok("sed -n s/^JACKETT_API_KEY=//p /var/lib/jacktv/jackui.env");
-        assert_eq!(key.trim_end().len(), 32);
-        assert!(environment.jackett_accepts_key(key.trim_end()));
     }
 }
 

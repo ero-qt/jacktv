@@ -1,0 +1,87 @@
+use std::{
+    path::Path,
+    process::{Command, Output},
+};
+
+use rustix::process::geteuid;
+
+fn run(arguments: &[&str]) -> Output {
+    // keeps the tests from changing the computer because `install` works in the real folder
+    assert!(!geteuid().is_root(), "the tests can't run as root");
+
+    Command::new(env!("CARGO_BIN_EXE_jacktv"))
+        .args(arguments)
+        .output()
+        .unwrap()
+}
+
+fn text(output: &[u8]) -> &str {
+    str::from_utf8(output).unwrap()
+}
+
+mod help {
+    use super::*;
+
+    #[test]
+    fn describes_command() {
+        for (arguments, descriptions) in [
+            (
+                ["--help"].as_slice(),
+                [
+                    "Serve jacktv's setup page",
+                    "Create the user, passwords and keys that jacktv needs",
+                ]
+                .as_slice(),
+            ),
+            (
+                &["install", "--help"],
+                &["Create the user, passwords and keys that jacktv needs"],
+            ),
+        ] {
+            let output = run(arguments);
+
+            assert_eq!(output.status.code(), Some(0));
+            for description in descriptions {
+                let help = text(&output.stdout);
+                assert!(help.contains(description), "{help}");
+            }
+        }
+    }
+}
+
+mod unknown_command {
+    use super::*;
+
+    #[test]
+    fn is_rejected() {
+        let output = run(&["unknown"]);
+
+        let error = text(&output.stderr);
+        assert_eq!(output.status.code(), Some(2));
+        assert!(error.contains("'unknown'"), "{error}");
+    }
+}
+
+mod install_without_root {
+    use super::*;
+
+    #[test]
+    fn creates_nothing() {
+        // compares with the state before because a computer can already have the user and folder
+        let read_state = || {
+            let user = Command::new("getent").args(["passwd", "jacktv"]).output();
+            (Path::new("/var/lib/jacktv").exists(), user.unwrap().stdout)
+        };
+        let state = read_state();
+
+        let output = run(&["install"]);
+
+        assert_eq!(output.status.code(), Some(1));
+        assert_eq!(text(&output.stdout), "");
+        assert_eq!(
+            text(&output.stderr),
+            "error: 'jacktv install' needs root, run it with 'sudo'\n"
+        );
+        assert_eq!(read_state(), state);
+    }
+}
