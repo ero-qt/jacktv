@@ -29,13 +29,13 @@ mod help {
                 ["--help"].as_slice(),
                 [
                     "Serve jacktv's setup page",
-                    "Create the user, passwords and keys that jacktv needs",
+                    "Save the server's address and create jacktv's user, passwords and keys",
                 ]
                 .as_slice(),
             ),
             (
                 &["install", "--help"],
-                &["Create the user, passwords and keys that jacktv needs"],
+                &["Save the server's address and create jacktv's user, passwords and keys"],
             ),
         ] {
             let output = run(arguments);
@@ -59,6 +59,24 @@ mod unknown_command {
         let error = text(&output.stderr);
         assert_eq!(output.status.code(), Some(2));
         assert!(error.contains("'unknown'"), "{error}");
+    }
+}
+
+mod wrong_public_ip {
+    use super::*;
+
+    #[test]
+    fn is_rejected() {
+        for (address, cause) in [
+            ("10.0.0.5", "'10.0.0.5' isn't a public address"),
+            ("2001:db8::5", "'2001:db8::5' is an IPv6 address"),
+        ] {
+            let output = run(&["install", "--public-ip", address]);
+
+            let error = text(&output.stderr);
+            assert_eq!(output.status.code(), Some(2), "{error}");
+            assert!(error.contains(cause), "{error}");
+        }
     }
 }
 

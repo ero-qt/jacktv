@@ -5,6 +5,23 @@ use deployment::{Environment, JACKUI_URL, wait_until};
 use super::IMAGE;
 
 const DATA_DIR: &str = "/var/lib/jacktv";
+const ENV_FILE: &str = "/etc/jacktv/env";
+
+fn boot_with_public_address() -> Environment {
+    let environment = Environment::boot_before_install(&IMAGE);
+    environment.run_ok(
+        "ip address add 203.0.113.9/32 dev lo
+         ip route replace default $(ip route show default | cut -d ' ' -f 2-5) src 203.0.113.9",
+    );
+
+    environment
+}
+
+fn assert_nothing_created(environment: &Environment) {
+    environment.run_ok(&format!(
+        "! test -e {DATA_DIR} && ! test -e /etc/jacktv && ! getent passwd jacktv > /dev/null"
+    ));
+}
 
 mod fresh_server {
     use super::*;
@@ -50,6 +67,148 @@ mod fresh_server {
             "sed -n s/^JACKETT_API_KEY=//p {DATA_DIR}/jackui.env"
         ));
         assert!(environment.jackett_accepts_key(&key));
+    }
+}
+
+mod private_address {
+    use super::*;
+
+    #[test]
+    fn asks_in_terminal() {
+        let environment = Environment::boot_before_install(&IMAGE);
+
+        let install = environment.run_install_in_terminal("203.0.113.5\\r");
+
+        assert_eq!(install.status, 0, "{}", install.stdout);
+        assert!(
+            install
+                .stdout
+                .contains("Public IPv4 address of this server"),
+            "{}",
+            install.stdout
+        );
+        assert_eq!(
+            environment.run_ok(&format!("stat -c '%U:%G %a' {ENV_FILE} && cat {ENV_FILE}")),
+            "root:root 644\nJACKTV_PUBLIC_IP=203.0.113.5"
+        );
+    }
+
+    #[test]
+    fn needs_terminal_or_option() {
+        let environment = Environment::boot_before_install(&IMAGE);
+
+        let install = environment.run_install_without_terminal();
+
+        assert_eq!(install.status, 1);
+        assert_eq!(install.stdout, "");
+        assert_eq!(
+            install.stderr,
+            "error: can't ask for the server's public IPv4 address without a terminal, add \
+             '--public-ip <ADDRESS>'\n"
+        );
+        assert_nothing_created(&environment);
+    }
+}
+
+mod wrong_answer {
+    use super::*;
+
+    #[test]
+    fn asks_until_correct() {
+        let environment = Environment::boot_before_install(&IMAGE);
+        let backspaces = "\\177".repeat("10.0.0.5".len());
+
+        let install = environment
+            .run_install_in_terminal(&format!("\\r10.0.0.5\\r{backspaces}203.0.113.5\\r"));
+
+        assert_eq!(install.status, 0, "{}", install.stdout);
+        for error in ["Enter an address", "'10.0.0.5' isn't a public address"] {
+            assert!(install.stdout.contains(error), "{}", install.stdout);
+        }
+        assert_eq!(
+            environment.run_ok(&format!("cat {ENV_FILE}")),
+            "JACKTV_PUBLIC_IP=203.0.113.5"
+        );
+    }
+}
+
+mod public_address {
+    use super::*;
+
+    #[test]
+    fn is_used() {
+        let environment = boot_with_public_address();
+
+        let install = environment.run_install_without_terminal();
+
+        assert_eq!(install.status, 0, "{}", install.stderr);
+        assert!(install.stdout.contains("203.0.113.9"), "{}", install.stdout);
+        assert_eq!(
+            environment.run_ok(&format!("cat {ENV_FILE}")),
+            "JACKTV_PUBLIC_IP=203.0.113.9"
+        );
+    }
+}
+
+mod moved_server {
+    use super::*;
+
+    fn boot_with_old_address() -> Environment {
+        let environment = boot_with_public_address();
+        environment.run_ok(&format!(
+            "mkdir /etc/jacktv && echo JACKTV_PUBLIC_IP=203.0.113.5 > {ENV_FILE}"
+        ));
+
+        environment
+    }
+
+    #[test]
+    fn needs_terminal() {
+        let environment = boot_with_old_address();
+
+        let install = environment.run_install_without_terminal();
+
+        assert_eq!(install.status, 1);
+        assert_eq!(
+            environment.run_ok(&format!("cat {ENV_FILE}")),
+            "JACKTV_PUBLIC_IP=203.0.113.5"
+        );
+    }
+
+    #[test]
+    fn offers_new_address() {
+        let environment = boot_with_old_address();
+
+        let install = environment.run_install_in_terminal("\\r");
+
+        assert_eq!(install.status, 0, "{}", install.stdout);
+        assert_eq!(
+            environment.run_ok(&format!("cat {ENV_FILE}")),
+            "JACKTV_PUBLIC_IP=203.0.113.9"
+        );
+    }
+}
+
+mod canceled_question {
+    use super::*;
+
+    #[test]
+    fn changes_nothing() {
+        const SHOW_CURSOR: &str = "\x1b[?25h";
+
+        let environment = Environment::boot_before_install(&IMAGE);
+
+        let install = environment.run_install_in_terminal("\\003");
+
+        assert_eq!(install.status, 130, "{}", install.stdout);
+        assert!(
+            install
+                .stdout
+                .ends_with(&format!("{SHOW_CURSOR}Canceled. Nothing was changed.\r\n")),
+            "{:?}",
+            install.stdout
+        );
+        assert_nothing_created(&environment);
     }
 }
 
@@ -107,8 +266,6 @@ mod without_root {
             install.stderr,
             "error: 'jacktv install' needs root, run it with 'sudo'\n"
         );
-        environment.run_ok(&format!(
-            "! test -e {DATA_DIR} && ! getent passwd jacktv > /dev/null"
-        ));
+        assert_nothing_created(&environment);
     }
 }

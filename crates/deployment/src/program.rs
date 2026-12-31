@@ -3,7 +3,9 @@ use std::{env, process::Command, time::Duration};
 use testcontainers::{Container, CopyTargetOptions, GenericImage, ImageExt};
 
 use super::{
-    Environment, Output, repo_path,
+    Environment, Output,
+    public_page::PUBLIC_ADDRESS,
+    repo_path,
     vpn_server::{EXIT_ADDRESS, start_whoami_server},
     wait_until,
 };
@@ -11,6 +13,9 @@ use super::{
 pub(crate) const PROGRAM: &str = "/usr/local/bin/jacktv";
 pub const PROGRAM_SOCKET: &str = "/run/jacktv-socket/jacktv.sock";
 pub const PROGRAM_URL: &str = "http://localhost";
+
+/// File with the path of the terminal that runs `jacktv install`.
+const TERMINAL_PATH_FILE: &str = "/tmp/terminal";
 
 pub const ADMIN_NAME: &str = "ada";
 pub const ADMIN_PASSWORD: &str = "long enough password";
@@ -51,8 +56,30 @@ impl Environment {
     }
 
     pub fn run_install_as(&self, user: &str) -> Output {
-        // starts the program through `ld.so` like `run_program_as_unit`
-        self.run_as(user, &format!("/usr/bin/ld.so {PROGRAM} install"))
+        self.run_as(
+            user,
+            &format!("{} --public-ip {PUBLIC_ADDRESS}", install_command()),
+        )
+    }
+
+    pub fn run_install_without_terminal(&self) -> Output {
+        self.run(&install_command())
+    }
+
+    /// Runs `jacktv install` in a terminal with a pipe as its standard input and types `keys` at the
+    /// question. The standard output has everything that the terminal shows.
+    pub fn run_install_in_terminal(&self, keys: &str) -> Output {
+        // types when the terminal is in raw mode because Ctrl+C would otherwise stop the shell
+        self.run(&format!(
+            "rm -f {TERMINAL_PATH_FILE}
+             {{
+                 timeout 30 sh -c 'until stty --file $(cat {TERMINAL_PATH_FILE}) --all \
+                     | grep -q -e -isig; do sleep 0.1; done' 2> /dev/null
+                 printf '{keys}'
+             }} | timeout 60 script --quiet --flush --return \
+                 --command 'tty > {TERMINAL_PATH_FILE}; echo script | {}' /dev/null",
+            install_command()
+        ))
     }
 
     /// Starts `jacktv` as its own user and creates the admin.
@@ -122,6 +149,11 @@ impl Environment {
             .expect("the new account should have a session")
             .to_owned()
     }
+}
+
+// starts the program through `ld.so` like `run_program_as_unit`
+fn install_command() -> String {
+    format!("/usr/bin/ld.so {PROGRAM} install")
 }
 
 // builds the program because Cargo only builds the package of these tests by itself

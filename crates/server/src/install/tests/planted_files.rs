@@ -11,7 +11,7 @@ use rustix::fs::{CWD, FileType, Mode, mknodat};
 use tempfile::TempDir;
 
 use super::try_install;
-use crate::install::private_folder::{check_hard_link_protection, temporary_name};
+use crate::install::owned_folder::{check_hard_link_protection, temporary_name};
 
 const OUTSIDE_TEXT: &str = "JACKUI_JWT_SECRET=outside";
 

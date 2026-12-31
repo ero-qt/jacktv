@@ -1,6 +1,6 @@
 use std::{
     fs::{self, File, Permissions},
-    io::{self, Read, Write},
+    io::{self, ErrorKind, Read, Write},
     os::unix::fs::{MetadataExt, PermissionsExt, fchown},
     path::{Path, PathBuf},
 };
@@ -13,13 +13,12 @@ use rustix::{
 
 use super::user::User;
 
-const FOLDER_MODE: u32 = 0o700;
 const NOT_REGULAR: &str = "it isn't a regular file";
 
 /// Fails if users can create hard links to files of other users.
 ///
 /// The user `jacktv` could otherwise remove a hard link after root opens it, which hides it from the
-/// link count that `PrivateFolder` checks.
+/// link count that `OwnedFolder` checks.
 pub(super) fn check_hard_link_protection(setting: &Path) -> io::Result<()> {
     let value = fs::read_to_string(setting).map_err(|error| add_path("read", setting, &error))?;
     if value.trim() != "1" {
@@ -39,30 +38,40 @@ pub(super) enum Outcome {
     Unchanged,
 }
 
-/// A folder that only the user `jacktv` can open.
+/// A folder that belongs to `user`.
 ///
 /// The user can replace everything in the folder while root works in it. All files are opened
 /// through `handle` and without following symlinks because root could otherwise change files
 /// outside of the folder.
-pub(super) struct PrivateFolder {
+pub(super) struct OwnedFolder {
     path: PathBuf,
     handle: File,
     user: User,
 }
 
-impl PrivateFolder {
+impl OwnedFolder {
     /// Creates a folder whose parent only root can change. The folder can be a symlink.
-    pub(super) fn create(path: &Path, user: User) -> io::Result<(Self, Outcome)> {
-        Self::create_at(CWD, path, path.to_owned(), OFlags::empty(), user)
+    pub(super) fn create(path: &Path, user: User, mode: u32) -> io::Result<(Self, Outcome)> {
+        Self::create_at(CWD, path, path.to_owned(), OFlags::empty(), user, mode)
     }
 
-    pub(super) fn create_folder(&self, name: &str) -> io::Result<(Self, Outcome)> {
+    /// Opens a folder without changing its owner and mode. Returns `None` if the folder doesn't exist.
+    pub(super) fn find(path: &Path, user: User) -> io::Result<Option<Self>> {
+        match Self::open_at(CWD, path, path.to_owned(), OFlags::empty(), user) {
+            Ok(folder) => Ok(Some(folder)),
+            Err(error) if error.kind() == ErrorKind::NotFound => Ok(None),
+            Err(error) => Err(error),
+        }
+    }
+
+    pub(super) fn create_folder(&self, name: &str, mode: u32) -> io::Result<(Self, Outcome)> {
         Self::create_at(
             &self.handle,
             Path::new(name),
             self.path.join(name),
             OFlags::NOFOLLOW,
             self.user,
+            mode,
         )
     }
 
@@ -72,13 +81,27 @@ impl PrivateFolder {
         path: PathBuf,
         flags: OFlags,
         user: User,
+        mode: u32,
     ) -> io::Result<(Self, Outcome)> {
-        let is_new = match mkdirat(&parent, name, Mode::from_raw_mode(FOLDER_MODE)) {
+        let is_new = match mkdirat(&parent, name, Mode::from_raw_mode(mode)) {
             Ok(()) => true,
             Err(Errno::EXIST) => false,
             Err(error) => return Err(add_path("create", &path, &error.into())),
         };
 
+        let folder = Self::open_at(parent, name, path, flags, user)?;
+        let access = set_access(&folder.handle, &folder.path, user, mode)?;
+        let outcome = if is_new { Outcome::Created } else { access };
+        Ok((folder, outcome))
+    }
+
+    fn open_at(
+        parent: impl AsFd,
+        name: &Path,
+        path: PathBuf,
+        flags: OFlags,
+        user: User,
+    ) -> io::Result<Self> {
         let open_flags = flags | OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC;
         let handle = match openat(&parent, name, open_flags, Mode::empty()) {
             Ok(handle) => File::from(handle),
@@ -96,9 +119,7 @@ impl PrivateFolder {
             }
         };
 
-        let access = set_access(&handle, &path, user, FOLDER_MODE)?;
-        let outcome = if is_new { Outcome::Created } else { access };
-        Ok((Self { path, handle, user }, outcome))
+        Ok(Self { path, handle, user })
     }
 
     pub(super) fn path(&self, name: &str) -> PathBuf {

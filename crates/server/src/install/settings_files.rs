@@ -40,9 +40,11 @@ impl SettingsFile {
         mode: u32,
         read: &mut impl FnMut(&'static str, u32) -> io::Result<Option<String>>,
     ) -> io::Result<Self> {
-        let text = read(name, mode)?;
+        Ok(Self::new(name, mode, read(name, mode)?))
+    }
 
-        Ok(Self {
+    pub(super) fn new(name: &'static str, mode: u32, text: Option<String>) -> Self {
+        Self {
             name,
             mode,
             exists: text.is_some(),
@@ -50,15 +52,16 @@ impl SettingsFile {
             added: Vec::new(),
             replacement: None,
             removed: None,
-        })
+        }
     }
 
     pub(super) fn is_changed(&self) -> bool {
         !self.added.is_empty() || self.replacement.is_some() || self.removed.is_some()
     }
 
-    /// Returns the value of the last line with the variable because Podman also uses that line.
-    fn value(&self, variable: &str) -> Option<&str> {
+    /// Returns the value of the last line with the variable because Podman and systemd also use
+    /// that line.
+    pub(super) fn value(&self, variable: &str) -> Option<&str> {
         self.text
             .lines()
             .rev()
@@ -80,6 +83,16 @@ impl SettingsFile {
         self.append(variable, &value);
         self.added.push(variable);
         Ok(value)
+    }
+
+    /// Replaces all lines with the variable by a new line at the end.
+    pub(super) fn set(&mut self, variable: &str, value: &str) {
+        self.text = self
+            .text
+            .split_inclusive('\n')
+            .filter(|line| read_value(line, variable).is_none())
+            .collect();
+        self.append(variable, value);
     }
 
     fn append(&mut self, variable: &str, value: &str) {

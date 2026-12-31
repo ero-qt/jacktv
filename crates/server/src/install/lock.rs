@@ -7,7 +7,7 @@ use std::{
 
 use rustix::fs::OFlags;
 
-use super::private_folder::add_path;
+use super::owned_folder::add_path;
 
 /// Keeps other runs of `jacktv install` out until the returned file is closed. Fails if another run
 /// has the lock.

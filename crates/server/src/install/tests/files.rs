@@ -7,7 +7,7 @@ use std::{
 use tempfile::TempDir;
 
 use super::try_install;
-use crate::install::private_folder::temporary_name;
+use crate::install::owned_folder::temporary_name;
 
 const FILES: [&str; 4] = [
     "vpn.env",
@@ -124,7 +124,7 @@ mod second_run {
         assert_eq!(read_files(&data_dir), first_files);
         assert_eq!(
             output,
-            format!("All settings are in '{}'.\n", data_dir.display())
+            format!("All passwords and keys are in '{}'.\n", data_dir.display())
         );
     }
 
@@ -382,6 +382,27 @@ mod similar_lines {
         assert_eq!(
             read_value(&data_dir, "jackui.env", "JACKUI_PG_PASSWORD"),
             read_value(&data_dir, "postgres.env", "POSTGRES_PASSWORD")
+        );
+    }
+}
+
+mod space_after_name {
+    use super::*;
+
+    #[test]
+    fn is_not_the_variable() {
+        let parent = TempDir::new().unwrap();
+        let data_dir = parent.path().join("jacktv");
+        fs::create_dir(&data_dir).unwrap();
+        fs::write(data_dir.join("jackui.env"), "JACKUI_JWT_SECRET =old\n").unwrap();
+
+        let output = install(&data_dir);
+
+        // the container gets a variable whose name ends in a space
+        assert!(output.contains("JACKUI_JWT_SECRET"), "{output}");
+        assert_eq!(
+            read_values(&data_dir, "jackui.env", "JACKUI_JWT_SECRET").len(),
+            1
         );
     }
 }

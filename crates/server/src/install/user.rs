@@ -16,6 +16,8 @@ pub(super) struct User {
 }
 
 impl User {
+    pub(super) const ROOT: Self = Self { id: 0, group_id: 0 };
+
     pub(super) fn find_or_create(print: Print) -> io::Result<Self> {
         if let Some(user) = Self::find()? {
             return Ok(user);

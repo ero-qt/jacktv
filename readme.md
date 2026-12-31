@@ -60,9 +60,24 @@ sudo install target/release/jacktv /usr/local/bin
 sudo jacktv install
 ```
 
-This creates the user `jacktv` and the folder `/var/lib/jacktv` with random passwords and keys. Only root and `jacktv` can open the folder. If you run the command again, it only adds what's missing. Only 1 `jacktv install` can run at a time.
+This saves the server's public IPv4 address as `JACKTV_PUBLIC_IP` in `/etc/jacktv/env`. It also creates the user `jacktv` and the folder `/var/lib/jacktv` with random passwords and keys. Only root and `jacktv` can open the folder. If you run the command again, it only adds what's missing. Only 1 `jacktv install` can run at a time.
 
-| File | Variable | Value |
+`jacktv install` keeps a saved address. If no address is saved, it uses the server's own address if it's public. It asks for the address in these cases:
+
+- no address is saved and the server only has a private address because it's behind NAT,
+- the server has a new public address and the saved address doesn't belong to the server.
+
+The public address is in your provider's control panel, or in your router at home.
+
+Use `--public-ip` to set or change the address without a question:
+
+```sh
+sudo jacktv install --public-ip 203.0.113.5
+```
+
+Restart `jacktv-caddy` and `jacktv` after you change the address because they only read it when they start.
+
+| File in `/var/lib/jacktv` | Variable | Value |
 |---|---|---|
 | `vpn.env` | `HTTP_CONTROL_SERVER_AUTH_DEFAULT_ROLE` | `{"auth":"apikey","apikey":"<key>"}` |
 | `postgres.env` | `POSTGRES_PASSWORD` | database password |
@@ -83,15 +98,6 @@ sudo install -o jacktv -g jacktv -m 600 wg0.conf /var/lib/jacktv/wireguard
 ```
 
 Gluetun uses `gluetun.conf` instead of `wg0.conf` if both exist in the folder. `jacktv` writes `gluetun.conf` for each [VPN test](#vpn-test), so restart `jacktv` after you change `wg0.conf` yourself. `Endpoint` only has to be an IP address if you start the units without `jacktv` and `gluetun.conf` doesn't exist.
-
-Set `JACKTV_PUBLIC_IP` to your server's public IPv4 address:
-
-```sh
-sudo install -d /etc/jacktv
-echo 'JACKTV_PUBLIC_IP=203.0.113.5' | sudo tee /etc/jacktv/env > /dev/null
-```
-
-Restart `jacktv` and `jacktv-caddy` after you change the address because they only read it when they start.
 
 ### Jackett's API key
 
