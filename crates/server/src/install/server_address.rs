@@ -5,6 +5,7 @@ use std::{
 
 use super::{
     InstallError,
+    settings_files::remove_quotes,
     terminal::{ask_for_address, can_ask},
 };
 use crate::public_ip::is_public;
@@ -67,12 +68,7 @@ fn choose(
 
 /// Reads the value of `JACKTV_PUBLIC_IP`. Returns `None` if it isn't a public address.
 pub(super) fn read_address(value: &str) -> Option<Ipv4Addr> {
-    let value = value.trim();
-    // only removes a pair of quotes because systemd reads the next line too if 1 is missing
-    let address = ['"', '\'']
-        .into_iter()
-        .find_map(|quote| value.strip_prefix(quote)?.strip_suffix(quote))
-        .unwrap_or(value);
+    let address = remove_quotes(value);
 
     address.parse().ok().filter(|address| is_public(*address))
 }

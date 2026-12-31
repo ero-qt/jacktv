@@ -10,10 +10,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/2.0.0/),
 
 - Added Podman Quadlet units that run JackUI, Jackett and Postgres behind a WireGuard VPN.
 - Added the `jacktv` program that serves the setup page, where a one-time link creates an account.
-- Added `jacktv install`, which creates the user `jacktv` and the settings files in `/var/lib/jacktv` with random passwords and keys. It also saves the server's public IPv4 address in `/etc/jacktv/env` and asks for the address if the server's own address is private. `--public-ip` sets the address without a question. Another run only adds what's missing.
-- Added HTTPS for the setup page at the server's public IPv4 address. The unit `jacktv-caddy` gets the certificate from Let's Encrypt.
+- Added `jacktv install`, which creates the user `jacktv` and the settings files in `/var/lib/jacktv` with random passwords and keys. It also saves the server's public IPv4 address in `/etc/jacktv/env` and asks for the address if the server's own address is private. `--public-ip` sets the address without a question. It asks for an optional domain on the first run or takes it from `--domain`. It then waits until the domain resolves to the server. Another run only adds what's missing.
+- Added HTTPS for the setup page at the server's public IPv4 address. The unit `jacktv-caddy` gets the certificate from Let's Encrypt. The setup page can also be on a domain with its own certificate, and the IP address then redirects there.
 - Added `jacktv.service`, which starts `jacktv` at boot.
-- Added `/etc/jacktv/env`, which `jacktv` and `jacktv-caddy` read `JACKTV_PUBLIC_IP` from.
+- Added `/etc/jacktv/env`, which `jacktv` and `jacktv-caddy` read `JACKTV_PUBLIC_IP` from. `jacktv-caddy` also reads the optional `JACKTV_DOMAIN`.
 - Added `/whoami` on port 80, which returns the address that a request came from.
 - Added login and logout to the setup page. A session ends about 30 days after the last visit.
 - Added a limit of 10 wrong logins per IP address within 15 minutes. The login form shows the time until the next try.

@@ -16,6 +16,7 @@ pub const PROGRAM_URL: &str = "http://localhost";
 
 /// File with the path of the terminal that runs `jacktv install`.
 const TERMINAL_PATH_FILE: &str = "/tmp/terminal";
+const TERMINAL_OUTPUT_FILE: &str = "/tmp/terminal-output";
 
 pub const ADMIN_NAME: &str = "ada";
 pub const ADMIN_PASSWORD: &str = "long enough password";
@@ -62,8 +63,8 @@ impl Environment {
         )
     }
 
-    pub fn run_install_without_terminal(&self) -> Output {
-        self.run(&install_command())
+    pub fn run_install_without_terminal(&self, options: &str) -> Output {
+        self.run(&format!("{} {options}", install_command()))
     }
 
     /// Runs `jacktv install` in a terminal with a pipe as its standard input and types `keys` at the
@@ -78,6 +79,31 @@ impl Environment {
                  printf '{keys}'
              }} | timeout 60 script --quiet --flush --return \
                  --command 'tty > {TERMINAL_PATH_FILE}; echo script | {}' /dev/null",
+            install_command()
+        ))
+    }
+
+    /// Runs `jacktv install` with these options in a terminal and doesn't type anything.
+    pub fn run_install_without_answers(&self, options: &str) -> Output {
+        self.run(&format!(
+            "timeout 20 script --quiet --return --command '{} {options}' /dev/null < /dev/null",
+            install_command()
+        ))
+    }
+
+    /// Runs `jacktv install` with these options in a terminal. Types the output of `command` when
+    /// `jacktv` waits for the DNS record.
+    pub fn run_install_while_waiting(&self, options: &str, command: &str) -> Output {
+        self.run(&format!(
+            "echo > {TERMINAL_OUTPUT_FILE}
+             {{
+                 timeout 30 sh -c 'until grep -q Waiting {TERMINAL_OUTPUT_FILE}; do sleep 0.1; done'
+                 {command}
+             }} | timeout 60 script --quiet --flush --return --command '{} {options}' /dev/null \
+                 > {TERMINAL_OUTPUT_FILE}
+             status=$?
+             cat {TERMINAL_OUTPUT_FILE}
+             exit $status",
             install_command()
         ))
     }

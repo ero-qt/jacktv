@@ -201,6 +201,17 @@ impl SettingsFiles {
     }
 }
 
+/// Removes the quotes around a value of an env file.
+pub(super) fn remove_quotes(value: &str) -> &str {
+    let value = value.trim();
+
+    // only removes a pair of quotes because systemd reads the next line too if 1 is missing
+    ['"', '\'']
+        .into_iter()
+        .find_map(|quote| value.strip_prefix(quote)?.strip_suffix(quote))
+        .unwrap_or(value)
+}
+
 fn read_value<'a>(line: &'a str, variable: &str) -> Option<&'a str> {
     let (name, value) = line.split_once('=')?;
 

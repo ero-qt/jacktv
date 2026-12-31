@@ -77,7 +77,7 @@ mod private_address {
     fn asks_in_terminal() {
         let environment = Environment::boot_before_install(&IMAGE);
 
-        let install = environment.run_install_in_terminal("203.0.113.5\\r");
+        let install = environment.run_install_in_terminal("203.0.113.5\\r\\r");
 
         assert_eq!(install.status, 0, "{}", install.stdout);
         assert!(
@@ -87,6 +87,7 @@ mod private_address {
             "{}",
             install.stdout
         );
+        assert!(!install.stdout.contains("Subdomain"), "{}", install.stdout);
         assert_eq!(
             environment.run_ok(&format!("stat -c '%U:%G %a' {ENV_FILE} && cat {ENV_FILE}")),
             "root:root 644\nJACKTV_PUBLIC_IP=203.0.113.5"
@@ -97,7 +98,7 @@ mod private_address {
     fn needs_terminal_or_option() {
         let environment = Environment::boot_before_install(&IMAGE);
 
-        let install = environment.run_install_without_terminal();
+        let install = environment.run_install_without_terminal("");
 
         assert_eq!(install.status, 1);
         assert_eq!(install.stdout, "");
@@ -105,6 +106,144 @@ mod private_address {
             install.stderr,
             "error: can't ask for the server's public IPv4 address without a terminal, add \
              '--public-ip <ADDRESS>'\n"
+        );
+        assert_nothing_created(&environment);
+    }
+}
+
+mod domain {
+    use super::*;
+
+    const OPTIONS: &str = "--public-ip 203.0.113.5 --domain watch.example.com";
+    const ADD_RECORD: &str = "echo 203.0.113.5 watch.example.com >> /etc/hosts";
+    const SAVED: &str = "JACKTV_PUBLIC_IP=203.0.113.5\nJACKTV_DOMAIN=watch.example.com";
+
+    fn boot_without_dns() -> Environment {
+        let environment = Environment::boot_before_install(&IMAGE);
+        // only looks up names in `/etc/hosts` because the tests don't send DNS queries
+        environment.run_ok("sed -i 's/^hosts:.*/hosts: files/' /etc/nsswitch.conf");
+
+        environment
+    }
+
+    #[test]
+    fn is_asked_in_terminal() {
+        let environment = boot_without_dns();
+        environment.run_ok(ADD_RECORD);
+
+        let install = environment.run_install_in_terminal("203.0.113.5\\rexample.com\\r\\r");
+
+        assert_eq!(install.status, 0, "{}", install.stdout);
+        for text in [
+            "Domain (optional): example.com",
+            "Subdomain [watch]: ",
+            "https://watch.example.com",
+        ] {
+            assert!(install.stdout.contains(text), "{}", install.stdout);
+        }
+        assert_eq!(environment.run_ok(&format!("cat {ENV_FILE}")), SAVED);
+    }
+
+    #[test]
+    fn is_asked_without_usable_address() {
+        let environment = boot_without_dns();
+        environment.run_ok(&format!("{ADD_RECORD} && mkdir /etc/jacktv"));
+
+        for address in ["", "wrong"] {
+            environment.run_ok(&format!("echo JACKTV_PUBLIC_IP={address} > {ENV_FILE}"));
+
+            let install = environment.run_install_in_terminal("203.0.113.5\\rexample.com\\r\\r");
+
+            assert_eq!(install.status, 0, "{}", install.stdout);
+            assert_eq!(environment.run_ok(&format!("cat {ENV_FILE}")), SAVED);
+        }
+    }
+
+    #[test]
+    fn is_kept_from_option() {
+        let environment = boot_without_dns();
+        environment.run_ok(ADD_RECORD);
+
+        for options in [OPTIONS, ""] {
+            let install = environment.run_install_without_terminal(options);
+
+            assert_eq!(install.status, 0, "{}", install.stderr);
+            assert_eq!(environment.run_ok(&format!("cat {ENV_FILE}")), SAVED);
+        }
+    }
+
+    #[test]
+    fn is_only_asked_on_first_run() {
+        let environment = boot_without_dns();
+        let install = environment.run_install_without_terminal("--public-ip 203.0.113.5");
+        assert_eq!(install.status, 0, "{}", install.stderr);
+
+        let install = environment.run_install_without_answers("--public-ip 203.0.113.5");
+
+        assert_eq!(install.status, 0, "{}", install.stdout);
+        assert!(!install.stdout.contains("Domain"), "{}", install.stdout);
+    }
+
+    #[test]
+    fn has_to_resolve_to_new_address() {
+        let environment = boot_without_dns();
+        environment.run_ok(ADD_RECORD);
+        let install = environment.run_install_without_terminal(OPTIONS);
+        assert_eq!(install.status, 0, "{}", install.stderr);
+
+        let install = environment.run_install_without_terminal("--public-ip 203.0.113.6");
+
+        assert_eq!(install.status, 1);
+        assert!(
+            install
+                .stderr
+                .contains("watch.example.com resolves to:\n\n  203.0.113.5\n"),
+            "{}",
+            install.stderr
+        );
+        assert_eq!(environment.run_ok(&format!("cat {ENV_FILE}")), SAVED);
+    }
+
+    #[test]
+    fn needs_record_without_terminal() {
+        let environment = boot_without_dns();
+
+        let install = environment.run_install_without_terminal(OPTIONS);
+
+        assert_eq!(install.status, 1);
+        assert!(
+            install
+                .stderr
+                .contains("A      watch.example.com   203.0.113.5"),
+            "{}",
+            install.stderr
+        );
+        assert_nothing_created(&environment);
+    }
+
+    #[test]
+    fn is_saved_after_record_appears() {
+        let environment = boot_without_dns();
+
+        let install = environment.run_install_while_waiting(OPTIONS, ADD_RECORD);
+
+        assert_eq!(install.status, 0, "{}", install.stdout);
+        assert_eq!(environment.run_ok(&format!("cat {ENV_FILE}")), SAVED);
+    }
+
+    #[test]
+    fn changes_nothing_after_ctrl_c() {
+        let environment = boot_without_dns();
+
+        let install = environment.run_install_while_waiting(OPTIONS, "printf '\\003'");
+
+        assert_eq!(install.status, 130, "{}", install.stdout);
+        assert!(
+            install
+                .stdout
+                .ends_with("Canceled. Nothing was changed.\r\n"),
+            "{}",
+            install.stdout
         );
         assert_nothing_created(&environment);
     }
@@ -119,7 +258,7 @@ mod wrong_answer {
         let backspaces = "\\177".repeat("10.0.0.5".len());
 
         let install = environment
-            .run_install_in_terminal(&format!("\\r10.0.0.5\\r{backspaces}203.0.113.5\\r"));
+            .run_install_in_terminal(&format!("\\r10.0.0.5\\r{backspaces}203.0.113.5\\r\\r"));
 
         assert_eq!(install.status, 0, "{}", install.stdout);
         for error in ["Enter an address", "'10.0.0.5' isn't a public address"] {
@@ -139,7 +278,7 @@ mod public_address {
     fn is_used() {
         let environment = boot_with_public_address();
 
-        let install = environment.run_install_without_terminal();
+        let install = environment.run_install_without_terminal("");
 
         assert_eq!(install.status, 0, "{}", install.stderr);
         assert!(install.stdout.contains("203.0.113.9"), "{}", install.stdout);
@@ -166,7 +305,7 @@ mod moved_server {
     fn needs_terminal() {
         let environment = boot_with_old_address();
 
-        let install = environment.run_install_without_terminal();
+        let install = environment.run_install_without_terminal("");
 
         assert_eq!(install.status, 1);
         assert_eq!(

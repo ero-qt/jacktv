@@ -80,6 +80,22 @@ mod wrong_public_ip {
     }
 }
 
+mod wrong_domain {
+    use super::*;
+
+    #[test]
+    fn is_rejected() {
+        let output = run(&["install", "--domain", "203.0.113.5"]);
+
+        let error = text(&output.stderr);
+        assert_eq!(output.status.code(), Some(2), "{error}");
+        assert!(
+            error.contains("'203.0.113.5' is an IP address, not a domain"),
+            "{error}"
+        );
+    }
+}
+
 mod install_without_root {
     use super::*;
 

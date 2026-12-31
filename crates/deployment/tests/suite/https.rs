@@ -1,7 +1,7 @@
 use std::time::Duration;
 
 use deployment::{
-    ADMIN_NAME, ADMIN_PASSWORD, EXIT_ADDRESS, Environment, PROGRAM_SOCKET, PROGRAM_URL,
+    ADMIN_NAME, ADMIN_PASSWORD, DOMAIN, EXIT_ADDRESS, Environment, PROGRAM_SOCKET, PROGRAM_URL,
     PUBLIC_ADDRESS, wait_until,
 };
 use serde_json::Value;
@@ -286,6 +286,183 @@ mod other_host {
         ));
 
         assert_eq!(response.stdout, "0", "{}", response.stderr);
+    }
+}
+
+mod domain {
+    use super::*;
+
+    #[test]
+    fn opens_setup_page() {
+        let environment = Environment::boot_with_program(&IMAGE);
+        let _program = environment.start_public_page_on_domain();
+
+        let page = environment.request_public(&format!("-f https://{DOMAIN}/"));
+
+        assert_eq!(page.status, 0, "{}", page.stderr);
+        assert!(page.stdout.contains("<title>"), "{}", page.stdout);
+    }
+
+    #[test]
+    fn is_in_all_redirects() {
+        let environment = Environment::boot_with_program(&IMAGE);
+        let _program = environment.start_public_page_on_domain();
+
+        // browsers remember a 308, so the address would still lead to a domain that was removed
+        for (url, status) in [
+            (format!("http://{DOMAIN}"), 308),
+            (format!("http://{PUBLIC_ADDRESS}"), 307),
+            (format!("https://{PUBLIC_ADDRESS}"), 307),
+        ] {
+            let response = environment.request_public(&format!(
+                "-o /dev/null -w '%{{http_code}} %{{redirect_url}}' '{url}/some/path?a=1'"
+            ));
+
+            assert_eq!(
+                response.stdout,
+                format!("{status} https://{DOMAIN}/some/path?a=1"),
+                "{url}: {}",
+                response.stderr
+            );
+        }
+
+        let log = stop_caddy(&environment);
+        for private in ["/some/path", &environment.address()] {
+            assert!(!log.contains(private), "{log}");
+        }
+    }
+
+    #[test]
+    fn keeps_whoami_at_address() {
+        let environment = Environment::boot_with_program(&IMAGE);
+        let _program = environment.start_public_page_on_domain();
+        let caller = &environment.vpn_server;
+
+        let address = caller.request(&format!("http://{PUBLIC_ADDRESS}/whoami"), FORGED_HEADER);
+
+        assert_eq!(address, caller.address);
+    }
+
+    #[test]
+    fn keeps_certificate_of_address() {
+        let environment = Environment::boot_with_program(&IMAGE);
+        let _program = environment.start_public_page_on_domain();
+
+        // `openssl` gets the certificate of the address because it doesn't send a server name
+        let connection = environment.connect_public(&format!(
+            "-noservername -verify_ip {PUBLIC_ADDRESS} -verify_return_error"
+        ));
+
+        assert!(
+            connection.stdout.contains("Verify return code: 0 (ok)"),
+            "{}",
+            connection.stdout
+        );
+        assert_eq!(
+            read_certificate(&environment, "-checkend 604800").trim_end(),
+            "Certificate will expire"
+        );
+    }
+
+    #[test]
+    fn is_only_name_with_certificate() {
+        let environment = Environment::boot_with_program(&IMAGE);
+        let _program = environment.start_public_page_on_domain();
+
+        // `pebble` resolves in the test, so a certificate for it wouldn't fail because of DNS
+        for host in ["pebble", "other.example.com"] {
+            let response = environment.request_public(&format!(
+                "--insecure -w '%{{size_download}}' --connect-to ::{PUBLIC_ADDRESS}:443 \
+                 https://{host}/"
+            ));
+            assert_eq!(response.stdout, "0", "{host}: {}", response.stderr);
+        }
+
+        let certificates = environment.run_ok(
+            "find $(podman volume inspect --format '{{.Mountpoint}}' jacktv-caddy) \
+                 -name '*.crt' -printf '%f\n' | sort",
+        );
+        assert_eq!(certificates, format!("{PUBLIC_ADDRESS}.crt\n{DOMAIN}.crt"));
+    }
+}
+
+mod removed_domain {
+    use super::*;
+
+    #[test]
+    fn opens_setup_page_at_address() {
+        let environment = Environment::boot_with_program(&IMAGE);
+        let _program = environment.start_public_page_on_domain();
+
+        environment
+            .run_ok("sed -i /JACKTV_DOMAIN/d /etc/jacktv/env && systemctl restart jacktv-caddy");
+        environment.wait_for_public_page();
+
+        let page = environment.request_public(&format!("https://{PUBLIC_ADDRESS}/"));
+        assert!(page.stdout.contains("<title>"), "{}", page.stdout);
+    }
+}
+
+mod empty_domain {
+    use super::*;
+
+    #[test]
+    fn opens_setup_page_at_address() {
+        let environment = Environment::boot_with_program(&IMAGE);
+        let _pebble = environment.prepare_public_page(PUBLIC_ADDRESS);
+        environment.add_domain_to_hosts();
+        environment.add_to_env_file("JACKTV_DOMAIN=");
+        environment.run_ok("systemctl start jacktv jacktv-caddy");
+        environment.wait_for_public_page();
+
+        let page = environment.request_public(&format!("https://{PUBLIC_ADDRESS}/"));
+        assert!(page.stdout.contains("<title>"), "{}", page.stdout);
+
+        // curl returns 35 for a failed TLS handshake
+        let other_host = environment.request_public(&format!("--insecure https://{DOMAIN}/"));
+        assert_eq!(other_host.status, 35, "{}", other_host.stdout);
+    }
+}
+
+mod wrong_domain {
+    use super::*;
+
+    #[test]
+    fn serves_no_page() {
+        const ERROR: &str = "JACKTV_DOMAIN isn't a lowercase domain like watch.example.com";
+
+        let environment = Environment::boot_with_program(&IMAGE);
+        let _pebble = environment.prepare_public_page(PUBLIC_ADDRESS);
+
+        for (tries, domain) in [
+            "https://watch.example.com",
+            "*.example.com",
+            "Watch.example.com",
+            "watch.example.com pebble",
+            "\"watch.example.com\npebble.example.com\"",
+            "203.0.113.5",
+            "pebble",
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            environment.run_ok(&format!(
+                "cat > /etc/jacktv/env <<'EOF'
+JACKTV_PUBLIC_IP={PUBLIC_ADDRESS}
+JACKTV_DOMAIN={domain}
+EOF"
+            ));
+
+            let start = environment.run("systemctl start jacktv-caddy");
+            let sockets = environment.run_ok("ss -Hlntu 'sport = :80 or sport = :443'");
+            environment.run_ok("systemctl stop jacktv-caddy; systemctl reset-failed");
+
+            assert_ne!(start.status, 0, "{domain}");
+            assert_eq!(sockets, "", "{domain}");
+            wait_until("the log has the error", Duration::from_secs(10), || {
+                read_caddy_log(&environment).matches(ERROR).count() > tries
+            });
+        }
     }
 }
 

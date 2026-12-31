@@ -1,6 +1,7 @@
 mod lock;
 mod owned_folder;
 mod server_address;
+mod server_domain;
 mod settings_files;
 mod terminal;
 mod user;
@@ -13,21 +14,23 @@ use std::{
 
 use rustix::process::geteuid;
 
-use crate::vpn::VPN_FILE;
+use crate::{domain::Domain, vpn::VPN_FILE};
 use lock::lock;
 use owned_folder::{Outcome, OwnedFolder, check_hard_link_protection};
 use server_address::{find_server_address, read_address};
+use server_domain::{check_dns, find_domain};
 pub(crate) use settings_files::{JACKETT_KEY_FILE, JACKUI_ENV_FILE, POSTGRES_ENV_FILE};
-use settings_files::{PRIVATE_MODE, SettingsFile, SettingsFiles};
+use settings_files::{PRIVATE_MODE, SettingsFile, SettingsFiles, remove_quotes};
 use user::User;
 
 const PRIVATE_FOLDER_MODE: u32 = 0o700;
 const ENV_FOLDER_MODE: u32 = 0o755;
 const ENV_FILE_MODE: u32 = 0o644;
 
-/// File that `jacktv` and Caddy read the server's address from.
+/// File that `jacktv` and Caddy read the server's address from. Caddy also reads the domain.
 const ENV_FILE: &str = "env";
 const PUBLIC_IP: &str = "JACKTV_PUBLIC_IP";
+const DOMAIN: &str = "JACKTV_DOMAIN";
 
 /// File in a folder that only root can change.
 const LOCK_FILE: &str = "/run/jacktv-install.lock";
@@ -48,16 +51,18 @@ impl From<io::Error> for InstallError {
     }
 }
 
-/// Saves the server's public address and creates the user `jacktv` and the data folder with all
-/// passwords and keys. Keeps everything that exists already.
+/// Saves the server's public address and its domain and creates the user `jacktv` and the data
+/// folder with all passwords and keys. Keeps everything that exists already.
 ///
-/// Asks for the address if it can't find the address itself.
+/// Asks for the address if it can't find the address itself. Waits until the domain resolves to the
+/// address.
 ///
 /// Fails if another run hasn't ended yet.
 pub fn install(
     data_dir: &Path,
     env_dir: &Path,
     public_ip: Option<Ipv4Addr>,
+    domain: Option<Domain>,
     print: Print,
 ) -> Result<(), InstallError> {
     if !geteuid().is_root() {
@@ -70,10 +75,21 @@ pub fn install(
     check_hard_link_protection(Path::new(HARD_LINK_PROTECTION))?;
 
     let env_file = read_env_file(env_dir)?;
-    // finds the address before the first change because the question can be canceled
-    let public_ip = find_server_address(public_ip, env_file.value(PUBLIC_IP))?;
+    let saved_ip = env_file.value(PUBLIC_IP);
+    let is_first_run = saved_ip.and_then(read_address).is_none();
 
-    save_public_ip(env_dir, env_file, public_ip, User::ROOT, print)?;
+    // asks and waits before the first change because both can be canceled
+    let public_ip = find_server_address(public_ip, saved_ip)?;
+    let record = find_domain(domain, env_file.value(DOMAIN), is_first_run, print)?;
+    let domain = record.as_ref().map(|record| &record.domain);
+    let changes = find_changes(&env_file, public_ip, domain);
+    if let Some(record) = &record
+        && !changes.is_empty()
+    {
+        check_dns(record, public_ip, print)?;
+    }
+
+    save_changes(env_dir, env_file, &changes, User::ROOT, print)?;
     let user = User::find_or_create(print)?;
     create_data_dir(data_dir, user, print)?;
     Ok(())
@@ -87,10 +103,29 @@ fn read_env_file(env_dir: &Path) -> io::Result<SettingsFile> {
     Ok(SettingsFile::new(ENV_FILE, ENV_FILE_MODE, text))
 }
 
-fn save_public_ip(
+/// Returns the variables that are different in the env file with their new values.
+fn find_changes(
+    file: &SettingsFile,
+    public_ip: Ipv4Addr,
+    domain: Option<&Domain>,
+) -> Vec<(&'static str, String)> {
+    let mut changes = Vec::new();
+    if file.value(PUBLIC_IP).and_then(read_address) != Some(public_ip) {
+        changes.push((PUBLIC_IP, public_ip.to_string()));
+    }
+    if let Some(domain) = domain
+        && file.value(DOMAIN).map(remove_quotes) != Some(domain.as_str())
+    {
+        changes.push((DOMAIN, domain.to_string()));
+    }
+
+    changes
+}
+
+fn save_changes(
     env_dir: &Path,
     mut file: SettingsFile,
-    public_ip: Ipv4Addr,
+    changes: &[(&str, String)],
     user: User,
     print: Print,
 ) -> io::Result<()> {
@@ -100,21 +135,29 @@ fn save_public_ip(
     let outcome = folder.correct_access(ENV_FILE, ENV_FILE_MODE)?;
     print_outcome(outcome, &path, print);
 
-    if file.value(PUBLIC_IP).and_then(read_address) == Some(public_ip) {
+    if changes.is_empty() {
         return Ok(());
     }
-    file.set(PUBLIC_IP, &public_ip.to_string());
+
+    for (variable, value) in changes {
+        file.set(variable, value);
+    }
     folder.write(ENV_FILE, &file.text, ENV_FILE_MODE)?;
-    print(&format!(
-        "Set {PUBLIC_IP} to {public_ip} in '{}'.",
-        path.display()
-    ));
+    for (variable, value) in changes {
+        print(&format!(
+            "Set {variable} to {value} in '{}'.",
+            path.display()
+        ));
+    }
     // the units can only run if the file existed before
     if file.exists {
-        print(
+        let is_new_address = changes.iter().any(|(variable, _)| *variable == PUBLIC_IP);
+        print(if is_new_address {
             "Restart 'jacktv-caddy' and 'jacktv' because they only read the address when they \
-             start.",
-        );
+             start."
+        } else {
+            "Restart 'jacktv-caddy' because it only reads the domain when it starts."
+        });
     }
 
     Ok(())

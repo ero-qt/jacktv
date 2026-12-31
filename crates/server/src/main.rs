@@ -9,7 +9,7 @@ use std::{
 };
 
 use clap::{Parser, Subcommand};
-use server::{InstallError, LocalSystem, Settings, parse_public_ip};
+use server::{Domain, InstallError, LocalSystem, Settings, parse_domain, parse_public_ip};
 use tokio::net::UnixListener;
 
 const DATA_DIR: &str = "/var/lib/jacktv";
@@ -36,21 +36,25 @@ enum Command {
         /// Public IPv4 address of this server
         #[arg(long, value_name = "ADDRESS", value_parser = parse_public_ip)]
         public_ip: Option<Ipv4Addr>,
+        /// Domain for the setup page, like watch.example.com
+        #[arg(long, value_name = "DOMAIN", value_parser = parse_domain)]
+        domain: Option<Domain>,
     },
 }
 
 fn main() -> io::Result<ExitCode> {
     match Arguments::parse().command {
         None => serve().map(|()| ExitCode::SUCCESS),
-        Some(Command::Install { public_ip }) => Ok(install(public_ip)),
+        Some(Command::Install { public_ip, domain }) => Ok(install(public_ip, domain)),
     }
 }
 
-fn install(public_ip: Option<Ipv4Addr>) -> ExitCode {
+fn install(public_ip: Option<Ipv4Addr>, domain: Option<Domain>) -> ExitCode {
     let result = server::install(
         Path::new(DATA_DIR),
         Path::new(ENV_DIR),
         public_ip,
+        domain,
         &mut |line| println!("{line}"),
     );
 

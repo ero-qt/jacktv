@@ -12,6 +12,8 @@ use super::{
 
 /// Public address of an environment, from a range for documentation (RFC 5737).
 pub const PUBLIC_ADDRESS: &str = "198.51.100.1";
+/// Domain that resolves to `PUBLIC_ADDRESS` after `Environment::add_domain_to_hosts`.
+pub const DOMAIN: &str = "watch.example.com";
 
 const PEBBLE_DIRECTORY: &str = "https://pebble:14000/dir";
 const PEBBLE_ROOT: &str = "/etc/jacktv-test/pebble.minica.pem";
@@ -36,11 +38,25 @@ impl Environment {
     pub fn start_public_page(&self) -> Program<'_> {
         let pebble = self.prepare_public_page(PUBLIC_ADDRESS);
 
+        self.start_page(PUBLIC_ADDRESS, pebble)
+    }
+
+    /// Does the same as `start_public_page` with the page on `DOMAIN`.
+    pub fn start_public_page_on_domain(&self) -> Program<'_> {
+        let pebble = self.prepare_public_page(PUBLIC_ADDRESS);
+        self.add_domain_to_hosts();
+        self.add_to_env_file(&format!("JACKTV_DOMAIN={DOMAIN}"));
+
+        self.start_page(DOMAIN, pebble)
+    }
+
+    fn start_page(&self, host: &str, pebble: Container<GenericImage>) -> Program<'_> {
         self.run_ok("systemctl enable --now jacktv && systemctl start jacktv-caddy");
         self.wait_for_program();
         self.wait_for_public_page();
 
-        let url = format!("https://{PUBLIC_ADDRESS}");
+        let url = format!("https://{host}");
+        self.wait_for_url(&url);
         let curl_options = format!("--cacert {ISSUING_ROOT}");
         let cookie = self.create_admin(&url, &curl_options);
 
@@ -76,6 +92,19 @@ impl Environment {
         ));
 
         pebble
+    }
+
+    /// Lets the environment and Pebble look up `DOMAIN`.
+    pub fn add_domain_to_hosts(&self) {
+        let add_domain = format!("echo '{PUBLIC_ADDRESS} {DOMAIN}' >> /etc/hosts");
+
+        self.run_ok(&add_domain);
+        // adds the domain for Pebble because its container shares `/etc/hosts` with the VPN server
+        run_ok(&self.vpn_server.container, &add_domain);
+    }
+
+    pub fn add_to_env_file(&self, line: &str) {
+        self.run_ok(&format!("echo '{line}' >> /etc/jacktv/env"));
     }
 
     // runs before `/etc/jacktv/env` exists because Caddy can't start without the file
@@ -142,15 +171,13 @@ impl Environment {
     }
 
     pub fn wait_for_public_page(&self) {
-        wait_until(
-            "the page answers over HTTPS",
-            Duration::from_secs(60),
-            || {
-                self.request_public(&format!("-f https://{PUBLIC_ADDRESS}/"))
-                    .status
-                    == 0
-            },
-        );
+        self.wait_for_url(&format!("https://{PUBLIC_ADDRESS}"));
+    }
+
+    fn wait_for_url(&self, url: &str) {
+        wait_until(&format!("{url} answers"), Duration::from_secs(60), || {
+            self.request_public(&format!("-f {url}")).status == 0
+        });
     }
 
     /// Runs `curl` and only trusts the certificate authority of the test.

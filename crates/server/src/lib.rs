@@ -1,6 +1,7 @@
 mod accounts;
 mod apps;
 mod cause;
+mod domain;
 mod hex;
 mod http;
 mod install;
@@ -39,6 +40,7 @@ use tokio::{task::spawn_blocking, time::sleep};
 
 pub use accounts::ACCOUNTS_FILE;
 use accounts::{Accounts, Profile};
+pub use domain::{Domain, DomainError, parse_domain};
 pub use install::{InstallError, install};
 pub use links::LINKS_DIR;
 use login_tries::{LoginTries, caller_address};

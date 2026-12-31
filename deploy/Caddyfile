@@ -12,24 +12,64 @@
 	default_sni {$JACKTV_PUBLIC_IP}
 }
 
-https://{$JACKTV_PUBLIC_IP} {
+(page) {
+	reverse_proxy unix//run/jacktv-socket/jacktv.sock
+}
+
+(address_certificate) {
 	tls {
 		issuer acme {
 			# uses this profile because Let's Encrypt only has certificates for addresses in it
 			profile shortlived
 		}
 	}
-
-	reverse_proxy unix//run/jacktv-socket/jacktv.sock
 }
 
-http://{$JACKTV_PUBLIC_IP} {
+(whoami_or_redirect) {
 	# uses 2 `handle` blocks because Caddy would otherwise run `redir` before `respond`
 	handle /whoami {
 		respond "{remote_host}"
 	}
 
 	handle {
-		redir https://{host}{uri} 308
+		redir https://{args[0]}{uri} {args[1]}
 	}
 }
+
+(sites_on_address) {
+	https://{$JACKTV_PUBLIC_IP} {
+		import address_certificate
+		import page
+	}
+
+	http://{$JACKTV_PUBLIC_IP} {
+		import whoami_or_redirect {host} 308
+	}
+}
+
+({$JACKTV_DOMAIN}) {
+	https://{$JACKTV_DOMAIN} {
+		tls {
+			issuer acme
+		}
+		import page
+	}
+
+	http://{$JACKTV_DOMAIN} {
+		redir https://{host}{uri} 308
+	}
+
+	https://{$JACKTV_PUBLIC_IP} {
+		import address_certificate
+		# uses 307 because browsers remember a 308 and would still open the domain after it's removed
+		redir https://{$JACKTV_DOMAIN}{uri} 307
+	}
+
+	http://{$JACKTV_PUBLIC_IP} {
+		import whoami_or_redirect {$JACKTV_DOMAIN} 307
+	}
+}
+
+# imports the snippet named after the domain, or `sites_on_address` if there is no domain because
+# `import` takes its first word as the name
+import {$JACKTV_DOMAIN} sites_on_address

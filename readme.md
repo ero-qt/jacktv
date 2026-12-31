@@ -27,7 +27,7 @@ Caddy listens on all IPv4 addresses of the server:
 | Port | Service |
 |---|---|
 | TCP 80 | `/whoami` for the [VPN test](#vpn-test), redirect to HTTPS for all other addresses |
-| TCP 443 | setup page |
+| TCP 443 | setup page, or redirect to your [domain](#domain) for the IP address |
 | UDP 443 | setup page over HTTP/3 |
 
 TCP ports 80 and 443 have to be reachable from the internet. The other services only listen on `127.0.0.1`:
@@ -60,7 +60,7 @@ sudo install target/release/jacktv /usr/local/bin
 sudo jacktv install
 ```
 
-This saves the server's public IPv4 address as `JACKTV_PUBLIC_IP` in `/etc/jacktv/env`. It also creates the user `jacktv` and the folder `/var/lib/jacktv` with random passwords and keys. Only root and `jacktv` can open the folder. If you run the command again, it only adds what's missing. Only 1 `jacktv install` can run at a time.
+This saves the server's public IPv4 address as `JACKTV_PUBLIC_IP` and your [domain](#domain) as `JACKTV_DOMAIN` in `/etc/jacktv/env`. It also creates the user `jacktv` and the folder `/var/lib/jacktv` with random passwords and keys. Only root and `jacktv` can open the folder. If you run the command again, it only adds what's missing. Only 1 `jacktv install` can run at a time.
 
 `jacktv install` keeps a saved address. If no address is saved, it uses the server's own address if it's public. It asks for the address in these cases:
 
@@ -75,7 +75,7 @@ Use `--public-ip` to set or change the address without a question:
 sudo jacktv install --public-ip 203.0.113.5
 ```
 
-Restart `jacktv-caddy` and `jacktv` after you change the address because they only read it when they start.
+Restart `jacktv-caddy` and `jacktv` after you change the address because they only read it when they start. After you change the [domain](#domain), you only have to restart `jacktv-caddy`.
 
 | File in `/var/lib/jacktv` | Variable | Value |
 |---|---|---|
@@ -98,6 +98,41 @@ sudo install -o jacktv -g jacktv -m 600 wg0.conf /var/lib/jacktv/wireguard
 ```
 
 Gluetun uses `gluetun.conf` instead of `wg0.conf` if both exist in the folder. `jacktv` writes `gluetun.conf` for each [VPN test](#vpn-test), so restart `jacktv` after you change `wg0.conf` yourself. `Endpoint` only has to be an IP address if you start the units without `jacktv` and `gluetun.conf` doesn't exist.
+
+### Domain
+
+The setup page opens at `https://203.0.113.5`, or at your domain if you have one. `jacktv install` asks for the domain in a terminal if no valid address is saved yet:
+
+```text
+Domain (optional): example.com
+Subdomain [watch]:
+Address: https://watch.example.com
+```
+
+Press Enter at `Domain` to use the IP address. Enter `@` at `Subdomain` to use `example.com` itself. Use `--domain` with the full name to set or change the domain without a question:
+
+```sh
+sudo jacktv install --domain watch.example.com
+```
+
+The domain has to resolve to the server's public address. If it doesn't, `jacktv install` shows the DNS record and waits for it before it changes anything:
+
+```text
+Add this DNS record:
+
+  Type   Name    Value
+  A      watch   203.0.113.5
+
+Waiting for watch.example.com to resolve to 203.0.113.5
+```
+
+- A new record can take a while to show up because DNS servers remember for some time that a name didn't exist. You can press Ctrl+C and run the command again later.
+- Remove AAAA records of the domain because Caddy only listens on IPv4.
+- Turn off your DNS provider's proxy for the domain, like Cloudflare's, because the domain resolves to the proxy's address otherwise.
+- Without a terminal, `jacktv install` doesn't wait. It returns exit code 1 if the domain doesn't resolve to the server.
+- Enter a name with non-ASCII characters in its `xn--` form.
+
+Remove the line with `JACKTV_DOMAIN` from `/etc/jacktv/env` and restart `jacktv-caddy` to use the IP address again.
 
 ### Jackett's API key
 
@@ -168,9 +203,11 @@ echo "https://203.0.113.5/#$code"
 EOF
 ```
 
+Replace the IP address with yours or with your [domain](#domain).
+
 Anyone who has the link can create the account, so keep it secret until you've used it. Creating the account also logs you in.
 
-Open `https://203.0.113.5` without a code to log in again. Names are case-sensitive. A session ends when you log out or about 30 days after your last visit.
+Open `https://203.0.113.5` or your domain without a code to log in again. Names are case-sensitive. A session ends when you log out or about 30 days after your last visit.
 
 After 10 wrong logins from the same IP address within 15 minutes, `jacktv` blocks all logins from this address until the oldest of the 10 is 15 minutes old. People behind the same address share the limit. Restarting `jacktv` resets it.
 
@@ -202,9 +239,11 @@ The `POST` bodies are JSON. If a value in the body is missing or isn't text, the
 
 Caddy gets a certificate for `JACKTV_PUBLIC_IP` from [Let's Encrypt](https://letsencrypt.org). It's valid for about 6 days. Caddy [renews it automatically](https://caddyserver.com/docs/automatic-https). Let's Encrypt has to reach the server on port 80 or 443 each time.
 
-- `jacktv-caddy` doesn't start if `JACKTV_PUBLIC_IP` isn't an IPv4 address.
+Caddy also gets a certificate for the domain if `JACKTV_DOMAIN` is set. The IP address keeps its certificate, so `https://<JACKTV_PUBLIC_IP>` redirects to the domain without a browser warning.
+
+- `jacktv-caddy` doesn't start if `JACKTV_PUBLIC_IP` isn't an IPv4 address or `JACKTV_DOMAIN` isn't a domain in lowercase.
 - `jacktv-caddy` tries to start again every 5 seconds after an error, for example while another program uses port 80.
-- Browsers can't open the setup page if `JACKTV_PUBLIC_IP` is another server's address because Caddy doesn't get a certificate then.
+- Browsers can't open the setup page if `JACKTV_PUBLIC_IP` is another server's address or `JACKTV_DOMAIN` resolves to one because Caddy doesn't get a certificate then.
 - The certificates are in the volume `jacktv-caddy`.
 
 ```sh
