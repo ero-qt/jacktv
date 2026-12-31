@@ -1,0 +1,22 @@
+polkit.addRule(function (action, subject) {
+  var units = [
+    "jacktv-vpn.service",
+    "jacktv-postgres.service",
+    "jacktv-jackett.service",
+    "jacktv-jackui.service",
+  ];
+  var verbs = ["start", "stop"];
+  var verb = action.lookup("verb");
+
+  if (
+    subject.user === "jacktv" &&
+    action.id === "org.freedesktop.systemd1.manage-units" &&
+    units.indexOf(action.lookup("unit")) !== -1 &&
+    verbs.indexOf(verb) !== -1 &&
+    // only the message differs for a new unit from `systemd-run`, which could run any command as root
+    action.lookup("polkit.message") ===
+      "Authentication is required to " + verb + " '$(unit)'."
+  ) {
+    return polkit.Result.YES;
+  }
+});

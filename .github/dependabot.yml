@@ -1,0 +1,41 @@
+version: 2
+
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      actions:
+        patterns: ['*']
+
+  - package-ecosystem: cargo
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      packages:
+        patterns: ['*']
+
+  - package-ecosystem: npm
+    directory: /web
+    schedule:
+      interval: weekly
+    groups:
+      packages:
+        patterns: ['*']
+
+  - package-ecosystem: docker
+    directory: /crates/deployment/tests/environments
+    schedule:
+      interval: weekly
+    groups:
+      images:
+        patterns: ['*']
+    # only updates the digests of the Debian and Ubuntu images because each file tests 1 fixed
+    # system version
+    ignore:
+      - dependency-name: '*debian'
+        update-types: [version-update:semver-major, version-update:semver-minor]
+      - dependency-name: '*ubuntu'
+        update-types: [version-update:semver-major, version-update:semver-minor]

@@ -1,0 +1,30 @@
+[Unit]
+# starts after Caddy because the VPN test at boot requests `/whoami` from Caddy
+After=jacktv-caddy.service
+
+[Service]
+User=jacktv
+EnvironmentFile=/etc/jacktv/env
+ExecStart=/usr/local/bin/jacktv
+Restart=on-failure
+
+CapabilityBoundingSet=
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+NoNewPrivileges=yes
+PrivateDevices=yes
+PrivateTmp=yes
+ProtectControlGroups=yes
+ProtectHome=yes
+ProtectKernelLogs=yes
+ProtectKernelModules=yes
+ProtectKernelTunables=yes
+ProtectSystem=strict
+ReadWritePaths=/var/lib/jacktv /run/jacktv-socket
+RestrictAddressFamilies=AF_INET AF_INET6 AF_NETLINK AF_UNIX
+RestrictNamespaces=yes
+RestrictSUIDSGID=yes
+SystemCallFilter=@system-service
+
+[Install]
+WantedBy=multi-user.target

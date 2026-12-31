@@ -1,0 +1,20 @@
+[Unit]
+BindsTo=jacktv-vpn.service
+After=jacktv-vpn.service
+
+[Container]
+ContainerName=jacktv-jackett
+Image=lscr.io/linuxserver/jackett:v0.25.282-ls78@sha256:6b538b14310bd056fca46ac8aac9594edc896c739c3ebdad813e3d0710dfbf4a
+Pod=jacktv.pod
+StartWithPod=false
+
+Volume=jacktv-jackett:/config
+# has the same key as `JACKETT_API_KEY` in `jackui.env`
+Volume=/var/lib/jacktv/jackett_api_key.txt:/config/Jackett/api_key.txt:ro
+
+HealthCmd=curl -fsS -o /dev/null http://localhost:9117/health
+HealthInterval=5s
+Notify=healthy
+
+[Service]
+ExecStopPost=-/usr/bin/systemd-run --quiet --collect --wait --property=StandardOutput=truncate:/run/jacktv/%N.log journalctl --unit=%n --identifier=%N --invocation=${INVOCATION_ID} --lines=100 --output=short-iso --no-hostname

@@ -1,0 +1,15 @@
+# `nft --define` sets the server's `$public` address and its `$private` address on the bridge
+
+table ip public_address {
+    # gives the server its public address through NAT like many cloud providers
+    chain prerouting {
+        type nat hook prerouting priority dstnat
+        ip daddr $public dnat to $private
+    }
+
+    # does the same for requests that the server sends to its own public address
+    chain output {
+        type nat hook output priority dstnat
+        ip daddr $public dnat to $private
+    }
+}

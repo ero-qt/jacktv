@@ -1,0 +1,21 @@
+{
+  "explorer.fileNesting.enabled": true,
+  "explorer.fileNesting.expand": false,
+  "explorer.fileNesting.patterns": {
+    "*.svelte": "${capture}.test.ts",
+    ".gitignore": ".gitattributes",
+    "Cargo.toml": ".editorconfig, Cargo.lock, rust-toolchain.toml, rustfmt.toml",
+    "jacktv-caddy.container": "Caddyfile",
+    "package.json": ".node-version, .npmrc, .prettierignore, .prettierrc, package-lock.json, tsconfig.json, vite.config.ts",
+    "pebble.Containerfile": "pebble-config.json",
+    "readme.md": "changelog.md, license.md",
+    "vpn.ts": "testVpnStatus.ts, vpn.test.ts",
+  },
+  "files.exclude": {
+    "**/dist/": true,
+    "**/node_modules/": true,
+    "**/target/": true,
+    "**/Cargo.lock": true,
+    "**/package-lock.json": true,
+  }
+}

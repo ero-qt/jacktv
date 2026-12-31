@@ -1,0 +1,6 @@
+# drops packets of connections that start inside the container and go to eth0, except WireGuard packets with the mark 51820
+# matches the direction instead of the state because replies of the published ports have to pass
+# and open connections use eth0 for a moment during a reconnect
+iptables -I OUTPUT -o eth0 -m conntrack --ctdir ORIGINAL -m mark ! --mark 51820 -j DROP
+# drops all IPv6 packets to eth0 because WireGuard and the published ports use IPv4 there
+ip6tables -I OUTPUT -o eth0 -j DROP
