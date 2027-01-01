@@ -2264,6 +2264,7 @@ dependencies = [
  "axum-extra",
  "clap",
  "cliclack",
+ "console",
  "getrandom 0.4.4",
  "http-body-util",
  "hyper",

@@ -1,3 +1,4 @@
+mod apt;
 mod command;
 mod ctrl_c;
 mod deploy_files;
@@ -26,7 +27,7 @@ use crate::{domain::Domain, vpn::VPN_FILE};
 use ctrl_c::run_until_ctrl_c;
 use lock::lock;
 use owned_folder::{Outcome, OwnedFolder, check_hard_link_protection};
-use requirements::check_requirements;
+use requirements::meet_requirements;
 use server_address::{find_server_address, read_address};
 use server_domain::{check_dns, find_domain};
 pub(crate) use settings_files::{JACKETT_KEY_FILE, JACKUI_ENV_FILE, POSTGRES_ENV_FILE};
@@ -71,6 +72,9 @@ impl From<io::Error> for InstallError {
 
 /// Installs or updates `jacktv` and prints a one-time link for the first account.
 ///
+/// Fails if another run hasn't ended yet. Offers to install missing packages with apt before
+/// everything else.
+///
 /// Saves the server's public address and its domain and creates the user `jacktv` and the data
 /// folder with all passwords and keys. Keeps all settings that exist already. Asks for the address
 /// if it can't find the address itself and waits until the domain resolves to the address.
@@ -78,8 +82,6 @@ impl From<io::Error> for InstallError {
 /// Then writes and starts the units and waits until the setup page answers with a valid
 /// certificate. Only restarts units that run with old files and removes the images that they don't
 /// use anymore.
-///
-/// Fails if another run hasn't ended yet.
 pub fn install(
     data_dir: &Path,
     env_dir: &Path,
@@ -94,7 +96,21 @@ pub fn install(
 
     let _lock = lock(Path::new(LOCK_FILE))?;
 
-    check_requirements()?;
+    let has_new_packages = meet_requirements()?;
+    match install_jacktv(data_dir, env_dir, public_ip, domain, print) {
+        // returns `Interrupted` because the new packages stay installed
+        Err(InstallError::Canceled) if has_new_packages => Err(InstallError::Interrupted),
+        result => result,
+    }
+}
+
+fn install_jacktv(
+    data_dir: &Path,
+    env_dir: &Path,
+    public_ip: Option<Ipv4Addr>,
+    domain: Option<Domain>,
+    print: Print,
+) -> Result<(), InstallError> {
     check_hard_link_protection(Path::new(HARD_LINK_PROTECTION))?;
 
     let env_file = read_env_file(env_dir)?;

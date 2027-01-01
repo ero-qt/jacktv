@@ -1,5 +1,6 @@
 mod https;
 mod install;
+mod install_packages;
 mod install_units;
 mod isolation;
 mod jackett_key;

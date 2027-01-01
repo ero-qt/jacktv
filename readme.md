@@ -42,7 +42,17 @@ TCP ports 80 and 443 have to be reachable from the internet. The other services 
 
 ## Systems
 
-The units need Podman 5.4 or newer. They are tested on Debian 13 and Ubuntu 26.04 on x86-64. Install `curl`, `ca-certificates` and `polkitd` too, and `catatonit` if you install Podman with `--no-install-recommends`.
+The units need systemd and Podman 5.4 or newer. They are tested on Debian 13 and Ubuntu 26.04 on x86-64.
+
+[`jacktv install`](#install) offers to install these packages with apt if they're missing:
+
+| Package | Used for |
+|---|---|
+| `podman` | containers |
+| `catatonit` | Podman's pods |
+| `nftables` | Podman's networks |
+| `polkitd` | permission for `jacktv` to start and stop the VPN and the apps |
+| `curl`, `ca-certificates` | check of the setup page's certificate |
 
 ## Build
 
@@ -68,11 +78,14 @@ Open this link to create your account:
 https://watch.example.com/#<code>
 ```
 
-1. It finds the server's [public address](#public-address) and asks for your [domain](#domain).
-2. It creates the user `jacktv` and the [settings](#settings).
-3. It pulls the images and writes the [units](#change-the-units).
-4. It starts `jacktv-caddy` and `jacktv` and lets them start at boot.
-5. It waits up to 2 minutes until the setup page answers with a valid [certificate](#certificate). If it doesn't, the command shows Caddy's reason and returns exit code 1.
+1. It asks whether it should install missing [packages](#systems).
+2. It finds the server's [public address](#public-address) and asks for your [domain](#domain).
+3. It creates the user `jacktv` and the [settings](#settings).
+4. It pulls the images and writes the [units](#change-the-units).
+5. It starts `jacktv-caddy` and `jacktv` and lets them start at boot.
+6. It waits up to 2 minutes until the setup page answers with a valid [certificate](#certificate). If it doesn't, the command shows Caddy's reason and returns exit code 1.
+
+If you answer no or there is no terminal, it shows the command that installs the packages and returns exit code 1. Ctrl+C stops the download of the packages, but an installation that has started finishes first. If apt only has a Podman version older than 5.4, it doesn't install anything.
 
 The link only appears in a terminal. Another run creates a new link and the old one stops working. After you've created the account, the command shows the address of the setup page instead.
 

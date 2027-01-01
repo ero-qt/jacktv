@@ -5,6 +5,7 @@ use std::{
 };
 
 use cliclack::{Input, StringCursor, Theme, ThemeState};
+use console::{Key, Term, style};
 
 use super::InstallError;
 use crate::{
@@ -56,6 +57,48 @@ impl Theme for PlainTheme {
 /// because `cliclack` then reads the answer from `/dev/tty`.
 pub(super) fn can_ask() -> bool {
     io::stderr().is_terminal() && (io::stdin().is_terminal() || File::open("/dev/tty").is_ok())
+}
+
+/// Asks whether apt should install the packages. Returns `false` for Esc.
+pub(super) fn ask_to_install(packages: &[&str]) -> Result<bool, InstallError> {
+    let terminal = Term::stderr();
+    terminal.write_line(&format!(
+        "These packages are missing: {}",
+        packages.join(", ")
+    ))?;
+
+    // doesn't use `cliclack` because it returns the same error for Esc and Ctrl+C
+    let answer = choose_yes_or_no(&terminal, "Install them with apt?");
+    terminal.write_line("")?;
+    answer
+}
+
+/// Starts with yes. The arrow keys, Y and N only move the choice because Enter would otherwise
+/// answer the next question after someone types `yes`.
+fn choose_yes_or_no(terminal: &Term, question: &str) -> Result<bool, InstallError> {
+    let mut is_yes = true;
+
+    loop {
+        let choice = |text, is_chosen| {
+            let text = style(text).force_styling(true);
+            if is_chosen { text.reverse() } else { text }
+        };
+        terminal.write_str(&format!(
+            "\r{question} [{} / {}]",
+            choice("Yes", is_yes),
+            choice("No", !is_yes)
+        ))?;
+
+        match terminal.read_key_raw().map_err(answer_error)? {
+            Key::Enter => return Ok(is_yes),
+            Key::Char('y' | 'Y') => is_yes = true,
+            Key::Char('n' | 'N') => is_yes = false,
+            Key::ArrowLeft | Key::ArrowRight => is_yes = !is_yes,
+            Key::Escape => return Ok(false),
+            Key::CtrlC => return Err(InstallError::Canceled),
+            _ => {}
+        }
+    }
 }
 
 pub(super) fn ask_for_address(
@@ -119,8 +162,12 @@ fn start_question(text: &str) -> Input {
 fn read_answer(question: &mut Input) -> Result<String, InstallError> {
     question.interact().map_err(|error| match error.kind() {
         ErrorKind::Interrupted => InstallError::Canceled,
-        _ => io::Error::new(error.kind(), format!("can't read the answer: {error}")).into(),
+        _ => answer_error(error).into(),
     })
+}
+
+fn answer_error(error: io::Error) -> io::Error {
+    io::Error::new(error.kind(), format!("can't read the answer: {error}"))
 }
 
 fn check_answer(text: &str) -> Result<(), String> {

@@ -17,7 +17,7 @@ fn boot_with_public_address() -> Environment {
     environment
 }
 
-fn assert_nothing_created(environment: &Environment) {
+pub(super) fn assert_nothing_created(environment: &Environment) {
     environment.run_ok(&format!(
         "! test -e {DATA_DIR} && ! test -e /etc/jacktv && ! getent passwd jacktv > /dev/null &&
          ! test -e /etc/containers/systemd/jacktv.pod && ! test -e /etc/systemd/system/jacktv.service"
@@ -392,26 +392,6 @@ mod planted_file {
                 format!("error: can't open '{link}': {cause}\n")
             );
         }
-    }
-}
-
-mod missing_program {
-    use super::*;
-
-    #[test]
-    fn changes_nothing() {
-        let environment = Environment::boot_before_install(&IMAGE);
-        environment.run_ok("rm /usr/bin/podman /usr/bin/curl /usr/bin/pkaction");
-
-        let install = environment.run_install_as("root");
-
-        assert_eq!(install.status, 1);
-        assert_eq!(install.stdout, "");
-        assert_eq!(
-            install.stderr,
-            "error: 'jacktv install' needs these packages: podman, curl, polkitd\n"
-        );
-        assert_nothing_created(&environment);
     }
 }
 
