@@ -1,26 +1,42 @@
+mod command;
+mod ctrl_c;
+mod deploy_files;
 mod lock;
 mod owned_folder;
+mod requirements;
 mod server_address;
 mod server_domain;
 mod settings_files;
+mod setup_link;
+mod setup_page;
 mod terminal;
+mod units;
 mod user;
 
 use std::{
-    io::{self, ErrorKind},
+    io::{self, ErrorKind, IsTerminal},
     net::Ipv4Addr,
     path::Path,
+    time::SystemTime,
 };
 
 use rustix::process::geteuid;
 
 use crate::{domain::Domain, vpn::VPN_FILE};
+use ctrl_c::run_until_ctrl_c;
 use lock::lock;
 use owned_folder::{Outcome, OwnedFolder, check_hard_link_protection};
+use requirements::check_requirements;
 use server_address::{find_server_address, read_address};
 use server_domain::{check_dns, find_domain};
 pub(crate) use settings_files::{JACKETT_KEY_FILE, JACKUI_ENV_FILE, POSTGRES_ENV_FILE};
 use settings_files::{PRIVATE_MODE, SettingsFile, SettingsFiles, remove_quotes};
+use setup_link::create_first_link;
+use setup_page::{Answer, SetupPage};
+use units::{
+    CADDY, is_caddy_outdated, load_units, pull_missing_images, remove_unused_images, restart,
+    start_jacktv, stop_outdated_apps,
+};
 use user::User;
 
 const PRIVATE_FOLDER_MODE: u32 = 0o700;
@@ -40,8 +56,10 @@ const HARD_LINK_PROTECTION: &str = "/proc/sys/fs/protected_hardlinks";
 type Print<'a> = &'a mut dyn FnMut(&str);
 
 pub enum InstallError {
-    /// Someone pressed Ctrl+C or Esc at a question.
+    /// Someone pressed Ctrl+C or Esc before the first change.
     Canceled,
+    /// Someone pressed Ctrl+C after the first change.
+    Interrupted,
     Failed(io::Error),
 }
 
@@ -51,11 +69,15 @@ impl From<io::Error> for InstallError {
     }
 }
 
-/// Saves the server's public address and its domain and creates the user `jacktv` and the data
-/// folder with all passwords and keys. Keeps everything that exists already.
+/// Installs or updates `jacktv` and prints a one-time link for the first account.
 ///
-/// Asks for the address if it can't find the address itself. Waits until the domain resolves to the
-/// address.
+/// Saves the server's public address and its domain and creates the user `jacktv` and the data
+/// folder with all passwords and keys. Keeps all settings that exist already. Asks for the address
+/// if it can't find the address itself and waits until the domain resolves to the address.
+///
+/// Then writes and starts the units and waits until the setup page answers with a valid
+/// certificate. Only restarts units that run with old files and removes the images that they don't
+/// use anymore.
 ///
 /// Fails if another run hasn't ended yet.
 pub fn install(
@@ -72,6 +94,7 @@ pub fn install(
 
     let _lock = lock(Path::new(LOCK_FILE))?;
 
+    check_requirements()?;
     check_hard_link_protection(Path::new(HARD_LINK_PROTECTION))?;
 
     let env_file = read_env_file(env_dir)?;
@@ -91,7 +114,70 @@ pub fn install(
 
     save_changes(env_dir, env_file, &changes, User::ROOT, print)?;
     let user = User::find_or_create(print)?;
-    create_data_dir(data_dir, user, print)?;
+    let data_dir = create_data_dir(data_dir, user, print)?;
+
+    let page = match domain {
+        Some(domain) => SetupPage::new(domain),
+        None => SetupPage::new(public_ip),
+    };
+    run_until_ctrl_c(install_units(
+        &env_dir.join(ENV_FILE),
+        public_ip,
+        &page,
+        print,
+    ))?
+    .ok_or(InstallError::Interrupted)??;
+
+    print_link(&data_dir, &page, print)?;
+    Ok(())
+}
+
+async fn install_units(
+    env_file: &Path,
+    public_ip: Ipv4Addr,
+    page: &SetupPage,
+    print: Print<'_>,
+) -> io::Result<()> {
+    // pulls the images before it writes the units because the old units keep working if this fails
+    pull_missing_images().await?;
+    let replaced_images = deploy_files::write_all(print)?;
+    load_units()?;
+
+    let caddy_start = SystemTime::now();
+    // also restarts Caddy if the page is down because Caddy can wait for hours before it requests a
+    // certificate again
+    let is_page_down = matches!(page.request().await?, Answer::None(_));
+    // restarts Caddy before `stop_outdated_apps` because everything else keeps running if this fails
+    if is_page_down || is_caddy_outdated(env_file)? {
+        restart(CADDY, print)?;
+    }
+    stop_outdated_apps(print)?;
+    start_jacktv(public_ip, print)?;
+
+    page.wait(caddy_start, print).await?;
+    remove_unused_images(&replaced_images, print);
+    Ok(())
+}
+
+/// Prints a link that creates the first account, or the address of the page if there is an account.
+fn print_link(data_dir: &OwnedFolder, page: &SetupPage, print: Print) -> io::Result<()> {
+    // only shows the link in a terminal because everything else could save it
+    if !io::stdout().is_terminal() {
+        print(&format!(
+            "Setup page: {}\n\nRun 'sudo jacktv install' in a terminal if you need a link to create \
+             your account.",
+            page.url
+        ));
+        return Ok(());
+    }
+
+    match create_first_link(data_dir)? {
+        Some(code) => print(&format!(
+            "\nOpen this link to create your account:\n\n{}/#{code}",
+            page.url
+        )),
+        None => print(&format!("Setup page: {}", page.url)),
+    }
     Ok(())
 }
 
@@ -149,21 +235,11 @@ fn save_changes(
             path.display()
         ));
     }
-    // the units can only run if the file existed before
-    if file.exists {
-        let is_new_address = changes.iter().any(|(variable, _)| *variable == PUBLIC_IP);
-        print(if is_new_address {
-            "Restart 'jacktv-caddy' and 'jacktv' because they only read the address when they \
-             start."
-        } else {
-            "Restart 'jacktv-caddy' because it only reads the domain when it starts."
-        });
-    }
 
     Ok(())
 }
 
-fn create_data_dir(path: &Path, user: User, print: Print) -> io::Result<()> {
+fn create_data_dir(path: &Path, user: User, print: Print) -> io::Result<OwnedFolder> {
     let (data_dir, outcome) = OwnedFolder::create(path, user, PRIVATE_FOLDER_MODE)?;
     print_outcome(outcome, path, print);
 
@@ -194,7 +270,7 @@ fn create_data_dir(path: &Path, user: User, print: Print) -> io::Result<()> {
         "All passwords and keys are in '{}'.",
         path.display()
     ));
-    Ok(())
+    Ok(data_dir)
 }
 
 fn print_outcome(outcome: Outcome, path: &Path, print: Print) {
@@ -232,6 +308,7 @@ fn print_change(file: &SettingsFile, path: &Path, print: Print) {
 mod tests {
     mod env_file;
     mod files;
+    mod first_link;
     mod planted_files;
 
     use std::{fs, os::unix::fs::MetadataExt, path::Path};
@@ -247,7 +324,7 @@ mod tests {
             output.push_str(line);
             output.push('\n');
         })
-        .map(|()| output)
+        .map(|_| output)
         .map_err(|error| error.to_string())
     }
 

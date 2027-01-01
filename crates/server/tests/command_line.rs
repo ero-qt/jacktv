@@ -29,13 +29,13 @@ mod help {
                 ["--help"].as_slice(),
                 [
                     "Serve jacktv's setup page",
-                    "Save the server's address and create jacktv's user, passwords and keys",
+                    "Install or update jacktv's units and settings and start the setup page",
                 ]
                 .as_slice(),
             ),
             (
                 &["install", "--help"],
-                &["Save the server's address and create jacktv's user, passwords and keys"],
+                &["Install or update jacktv's units and settings and start the setup page"],
             ),
         ] {
             let output = run(arguments);

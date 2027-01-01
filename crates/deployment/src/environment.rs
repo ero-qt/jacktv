@@ -1,5 +1,4 @@
 use std::{
-    fs,
     sync::{Mutex, PoisonError},
     thread,
     time::Duration,
@@ -12,8 +11,8 @@ use testcontainers::{
 };
 
 use super::{
-    NETWORK, Output, public_page::read_caddyfile_with_pebble, random_secret, read_address,
-    read_unit_values, repo_path, run, run_ok, vpn_server::VpnServer, wait_until,
+    NETWORK, Output, list_images, public_page::read_caddyfile_with_pebble, random_secret,
+    read_address, repo_path, run, run_ok, vpn_server::VpnServer, wait_until,
 };
 
 // only lets 1 environment pull at a time because all environments share the volume with the images
@@ -183,13 +182,10 @@ impl Environment {
     fn pull_missing_images(&self) {
         let _lock = PULL_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
 
-        for entry in fs::read_dir(repo_path("deploy")).unwrap() {
-            let unit = entry.unwrap().file_name().into_string().unwrap();
-            for image in read_unit_values(&unit, "Image=") {
-                self.run_ok(&format!(
-                    "podman image exists {image} || podman --root /var/lib/shared-images pull --quiet {image}"
-                ));
-            }
+        for image in list_images() {
+            self.run_ok(&format!(
+                "podman image exists {image} || podman --root /var/lib/shared-images pull --quiet {image}"
+            ));
         }
     }
 }

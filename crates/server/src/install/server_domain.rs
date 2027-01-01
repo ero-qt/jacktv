@@ -4,14 +4,11 @@ use std::{
     time::Duration,
 };
 
-use tokio::{
-    runtime, select,
-    signal::unix::{SignalKind, signal},
-    time::sleep,
-};
+use tokio::time::sleep;
 
 use super::{
     InstallError, Print,
+    ctrl_c::run_until_ctrl_c,
     settings_files::remove_quotes,
     terminal::{ask_for_domain, ask_for_subdomain, can_ask},
 };
@@ -108,11 +105,7 @@ pub(super) fn check_dns(
     public_ip: Ipv4Addr,
     print: Print,
 ) -> Result<(), InstallError> {
-    let runtime = runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()?;
-
-    let result = runtime.block_on(async {
+    let result = run_until_ctrl_c(async {
         let look_up = async || LocalSystem.find_addresses(record.domain.as_str()).await;
         if !can_ask() {
             return match find_problem(record, public_ip, look_up().await) {
@@ -121,24 +114,17 @@ pub(super) fn check_dns(
                         "{} has to resolve to {public_ip}\n\n{problem}",
                         record.domain
                     );
-                    Err(io::Error::other(message).into())
+                    Err(io::Error::other(message))
                 }
                 None => Ok(()),
             };
         }
 
-        // also ignores Ctrl+C after the wait because tokio never removes the handler, so `install`
-        // finishes the changes that it has started
-        let mut interrupt = signal(SignalKind::interrupt())?;
-        select! {
-            () = wait_for_dns(record, public_ip, look_up, print) => Ok(()),
-            _ = interrupt.recv() => Err(InstallError::Canceled),
-        }
-    });
+        wait_for_dns(record, public_ip, look_up, print).await;
+        Ok(())
+    })?;
 
-    // ends without the last lookup because it can take several seconds after Ctrl+C
-    runtime.shutdown_background();
-    result
+    Ok(result.ok_or(InstallError::Canceled)??)
 }
 
 async fn wait_for_dns(

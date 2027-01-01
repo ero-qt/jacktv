@@ -7,7 +7,7 @@ use std::{
 
 use rustix::{
     fd::AsFd,
-    fs::{AtFlags, CWD, FileType, Mode, OFlags, mkdirat, openat, renameat, statat, unlinkat},
+    fs::{AtFlags, CWD, Dir, FileType, Mode, OFlags, mkdirat, openat, renameat, statat, unlinkat},
     io::Errno,
 };
 
@@ -136,14 +136,25 @@ impl OwnedFolder {
 
     /// Reads a file. Returns `None` if the file doesn't exist.
     pub(super) fn read(&self, name: &str) -> io::Result<Option<String>> {
+        self.read_bytes(name)?
+            .map(String::from_utf8)
+            .transpose()
+            .map_err(|error| {
+                let error = io::Error::new(ErrorKind::InvalidData, error.utf8_error());
+                add_path("read", &self.path(name), &error)
+            })
+    }
+
+    /// Reads a file that can have any content. Returns `None` if the file doesn't exist.
+    pub(super) fn read_bytes(&self, name: &str) -> io::Result<Option<Vec<u8>>> {
         let Some(mut file) = self.open(name)? else {
             return Ok(None);
         };
 
-        let mut text = String::new();
-        file.read_to_string(&mut text)
+        let mut content = Vec::new();
+        file.read_to_end(&mut content)
             .map_err(|error| add_path("read", &self.path(name), &error))?;
-        Ok(Some(text))
+        Ok(Some(content))
     }
 
     /// Replaces a file in 1 step.
@@ -170,6 +181,29 @@ impl OwnedFolder {
 
         renameat(&self.handle, &temporary_name, &self.handle, name)
             .map_err(|error| add_path("write", &self.path(name), &error.into()))
+    }
+
+    /// Removes all files in the folder. Keeps the folders in it.
+    pub(super) fn remove_files(&self) -> io::Result<()> {
+        let entries = Dir::read_from(&self.handle)
+            .and_then(Iterator::collect::<Result<Vec<_>, _>>)
+            .map_err(|error| add_path("read", &self.path, &error.into()))?;
+
+        for entry in entries {
+            let name = entry.file_name();
+            if matches!(name.to_bytes(), b"." | b"..") {
+                continue;
+            }
+            match unlinkat(&self.handle, name, AtFlags::empty()) {
+                Ok(()) | Err(Errno::ISDIR) => {}
+                Err(error) => {
+                    let path = self.path(&name.to_string_lossy());
+                    return Err(add_path("remove", &path, &error.into()));
+                }
+            }
+        }
+
+        Ok(())
     }
 
     fn open(&self, name: &str) -> io::Result<Option<File>> {

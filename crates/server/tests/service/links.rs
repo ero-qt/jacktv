@@ -62,6 +62,20 @@ mod unknown_code {
     }
 }
 
+mod folder_as_link {
+    use super::*;
+
+    #[tokio::test]
+    async fn returns_404() {
+        let data_dir = tempdir().unwrap();
+        fs::create_dir_all(link_file(data_dir.path(), "code")).unwrap();
+
+        let answer = check(data_dir.path(), "code").await;
+
+        assert_eq!(answer.status, StatusCode::NOT_FOUND);
+    }
+}
+
 mod links_dir_locked {
     use super::*;
 

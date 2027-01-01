@@ -49,14 +49,6 @@ fn assert_no_secrets(environment: &Environment, file: &str, log: &str) {
     }
 }
 
-/// Installs a script that `jacktv` runs instead of `systemctl`.
-fn replace_systemctl(environment: &Environment, script: &str) {
-    environment.run_ok(&format!(
-        "cat > /usr/local/bin/systemctl <<'EOF'\n#!/bin/sh\n{script}EOF\n\
-         chmod 755 /usr/local/bin/systemctl"
-    ));
-}
-
 mod other_user {
     use super::*;
 
@@ -193,7 +185,7 @@ exec /usr/bin/systemctl "$@"
     #[test]
     fn starts_no_app_until_next_test() {
         let environment = Environment::boot_with_program(&IMAGE);
-        replace_systemctl(&environment, SYSTEMCTL);
+        environment.replace_command("systemctl", SYSTEMCTL);
         let program = environment.start_program();
 
         program.save_vpn_file(&environment.vpn_server.client_config());
@@ -229,7 +221,7 @@ esac
     #[test]
     fn stops_apps() {
         let environment = Environment::boot_with_program(&IMAGE);
-        replace_systemctl(&environment, SYSTEMCTL);
+        environment.replace_command("systemctl", SYSTEMCTL);
         let program = environment.start_program();
 
         program.save_vpn_file(&environment.vpn_server.client_config());

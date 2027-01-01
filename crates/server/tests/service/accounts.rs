@@ -446,12 +446,19 @@ mod stuck_link_file {
 
     #[tokio::test]
     async fn works_once() {
-        let server = Server::with_links(&[]);
-        // a folder can't be removed as a file, not even by root
-        fs::create_dir_all(link_file(server.data_dir.path(), "code")).unwrap();
+        let server = Server::with_links(&["code"]);
+        let links_dir = server.data_dir.path().join(LINKS_DIR);
+        fs::set_permissions(&links_dir, Permissions::from_mode(0o500)).unwrap();
+
+        // skips the check for root because file modes don't stop root
+        if fs::write(links_dir.join("test"), "").is_ok() {
+            return;
+        }
 
         let first = server.create("code", "ada", PASSWORD).await;
         let second = server.create("code", "grace", PASSWORD).await;
+        // unlocks the folder because `tempdir` can't delete files in locked folders
+        fs::set_permissions(&links_dir, Permissions::from_mode(0o700)).unwrap();
 
         assert_eq!(first.status, StatusCode::CREATED);
         assert!(server.has_link("code"));

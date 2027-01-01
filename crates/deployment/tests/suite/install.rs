@@ -1,6 +1,6 @@
 use std::time::Duration;
 
-use deployment::{Environment, JACKUI_URL, wait_until};
+use deployment::{Environment, FAKE_CURL, JACKUI_URL, list_images, wait_until};
 
 use super::IMAGE;
 
@@ -8,7 +8,7 @@ const DATA_DIR: &str = "/var/lib/jacktv";
 const ENV_FILE: &str = "/etc/jacktv/env";
 
 fn boot_with_public_address() -> Environment {
-    let environment = Environment::boot_before_install(&IMAGE);
+    let environment = Environment::boot_with_fake_units(&IMAGE);
     environment.run_ok(
         "ip address add 203.0.113.9/32 dev lo
          ip route replace default $(ip route show default | cut -d ' ' -f 2-5) src 203.0.113.9",
@@ -19,7 +19,8 @@ fn boot_with_public_address() -> Environment {
 
 fn assert_nothing_created(environment: &Environment) {
     environment.run_ok(&format!(
-        "! test -e {DATA_DIR} && ! test -e /etc/jacktv && ! getent passwd jacktv > /dev/null"
+        "! test -e {DATA_DIR} && ! test -e /etc/jacktv && ! getent passwd jacktv > /dev/null &&
+         ! test -e /etc/containers/systemd/jacktv.pod && ! test -e /etc/systemd/system/jacktv.service"
     ));
 }
 
@@ -29,6 +30,7 @@ mod fresh_server {
     #[test]
     fn creates_settings() {
         let environment = Environment::boot_before_install(&IMAGE);
+        let _pebble = environment.prepare_install();
         // creates the WireGuard file as root because an admin can add it before the first run
         environment.run_ok(&format!(
             "install -d -m 700 {DATA_DIR} {DATA_DIR}/wireguard
@@ -41,7 +43,8 @@ mod fresh_server {
         assert_eq!(install.status, 0, "{}", install.stderr);
         assert_eq!(
             environment.run_ok(&format!(
-                "cd {DATA_DIR} && find . -printf '%p %u:%g %m\n' | sort"
+                "cd {DATA_DIR} && find . -name '*.json' -o -name gluetun.conf -o -name setup_finished \
+                     -o -printf '%p %u:%g %m\n' | sort"
             )),
             ". jacktv:jacktv 700\n\
              ./jackett_api_key.txt jacktv:jacktv 644\n\
@@ -52,14 +55,16 @@ mod fresh_server {
              ./wireguard/wg0.conf jacktv:jacktv 600"
         );
 
-        let read_checksums =
-            || environment.run_ok(&format!("cd {DATA_DIR} && sha256sum *.env *.txt */*"));
+        let read_checksums = || {
+            environment.run_ok(&format!(
+                "cd {DATA_DIR} && sha256sum *.env *.txt */wg0.conf"
+            ))
+        };
         let checksums = read_checksums();
         assert_eq!(environment.run_install_as("root").status, 0);
         assert_eq!(read_checksums(), checksums);
 
-        environment.run_ok("systemctl start jacktv-jackett jacktv-jackui");
-        wait_until("JackUI is healthy", Duration::from_secs(120), || {
+        wait_until("JackUI is healthy", Duration::from_secs(240), || {
             let health = environment.run(&format!("curl -fsS {JACKUI_URL}/healthz"));
             health.status == 0
         });
@@ -75,7 +80,7 @@ mod private_address {
 
     #[test]
     fn asks_in_terminal() {
-        let environment = Environment::boot_before_install(&IMAGE);
+        let environment = Environment::boot_with_fake_units(&IMAGE);
 
         let install = environment.run_install_in_terminal("203.0.113.5\\r\\r");
 
@@ -96,7 +101,7 @@ mod private_address {
 
     #[test]
     fn needs_terminal_or_option() {
-        let environment = Environment::boot_before_install(&IMAGE);
+        let environment = Environment::boot_with_fake_units(&IMAGE);
 
         let install = environment.run_install_without_terminal("");
 
@@ -119,7 +124,7 @@ mod domain {
     const SAVED: &str = "JACKTV_PUBLIC_IP=203.0.113.5\nJACKTV_DOMAIN=watch.example.com";
 
     fn boot_without_dns() -> Environment {
-        let environment = Environment::boot_before_install(&IMAGE);
+        let environment = Environment::boot_with_fake_units(&IMAGE);
         // only looks up names in `/etc/hosts` because the tests don't send DNS queries
         environment.run_ok("sed -i 's/^hosts:.*/hosts: files/' /etc/nsswitch.conf");
 
@@ -241,7 +246,7 @@ mod domain {
         assert!(
             install
                 .stdout
-                .ends_with("Canceled. Nothing was changed.\r\n"),
+                .ends_with("Canceled. The units and settings are unchanged.\r\n"),
             "{}",
             install.stdout
         );
@@ -254,7 +259,7 @@ mod wrong_answer {
 
     #[test]
     fn asks_until_correct() {
-        let environment = Environment::boot_before_install(&IMAGE);
+        let environment = Environment::boot_with_fake_units(&IMAGE);
         let backspaces = "\\177".repeat("10.0.0.5".len());
 
         let install = environment
@@ -335,15 +340,15 @@ mod canceled_question {
     fn changes_nothing() {
         const SHOW_CURSOR: &str = "\x1b[?25h";
 
-        let environment = Environment::boot_before_install(&IMAGE);
+        let environment = Environment::boot_with_fake_units(&IMAGE);
 
         let install = environment.run_install_in_terminal("\\003");
 
         assert_eq!(install.status, 130, "{}", install.stdout);
         assert!(
-            install
-                .stdout
-                .ends_with(&format!("{SHOW_CURSOR}Canceled. Nothing was changed.\r\n")),
+            install.stdout.ends_with(&format!(
+                "{SHOW_CURSOR}Canceled. The units and settings are unchanged.\r\n"
+            )),
             "{:?}",
             install.stdout
         );
@@ -358,7 +363,7 @@ mod planted_file {
     fn keeps_target() {
         const TARGET: &str = "/var/lib/outside";
 
-        let environment = Environment::boot_before_install(&IMAGE);
+        let environment = Environment::boot_with_fake_units(&IMAGE);
         assert_eq!(environment.run_install_as("root").status, 0);
         // has mode 666 because Linux only lets users create hard links to files they can write
         environment.run_ok(&format!("echo TZ=outside > {TARGET} && chmod 666 {TARGET}"));
@@ -390,12 +395,234 @@ mod planted_file {
     }
 }
 
-mod without_root {
+mod missing_program {
     use super::*;
 
     #[test]
     fn changes_nothing() {
         let environment = Environment::boot_before_install(&IMAGE);
+        environment.run_ok("rm /usr/bin/podman /usr/bin/curl /usr/bin/pkaction");
+
+        let install = environment.run_install_as("root");
+
+        assert_eq!(install.status, 1);
+        assert_eq!(install.stdout, "");
+        assert_eq!(
+            install.stderr,
+            "error: 'jacktv install' needs these packages: podman, curl, polkitd\n"
+        );
+        assert_nothing_created(&environment);
+    }
+}
+
+mod failed_pull {
+    use super::*;
+
+    #[test]
+    fn can_be_repeated() {
+        let environment = Environment::boot_with_fake_units(&IMAGE);
+        environment.replace_command(
+            "podman",
+            r#"case "$1" in
+image) exit 1 ;;
+pull) test -e /tmp/network && echo "$2" >> /tmp/pulled ;;
+*) exec /usr/bin/podman "$@" ;;
+esac"#,
+        );
+
+        let install = environment.run_install_as("root");
+
+        assert_eq!(install.status, 1);
+        assert!(
+            install.stderr.starts_with("error: can't pull the image '"),
+            "{}",
+            install.stderr
+        );
+        environment.run_ok("! test -e /etc/containers/systemd/jacktv.pod");
+
+        environment.run_ok("touch /tmp/network");
+        assert_eq!(environment.run_install_as("root").status, 0);
+        let mut images = list_images();
+        images.sort();
+        assert_eq!(
+            environment.run_ok("LC_ALL=C sort -u /tmp/pulled"),
+            images.join("\n")
+        );
+        environment.run_ok("test -e /etc/containers/systemd/jacktv.pod");
+    }
+}
+
+mod replaced_image {
+    use super::*;
+
+    #[test]
+    fn is_removed_if_unused() {
+        let environment = Environment::boot_before_install(&IMAGE);
+        environment.replace_command("curl", FAKE_CURL);
+        // only creates the units because the images can't run
+        environment.replace_command(
+            "systemctl",
+            r#"case "$1" in cat | daemon-reload) exec /usr/bin/systemctl "$@" ;; esac"#,
+        );
+        assert_eq!(environment.run_install_as("root").status, 0);
+        environment.run_ok(
+            r#"set -e
+             units=/etc/containers/systemd
+             for name in jackett jackui postgres caddy mine; do
+                 echo $name > /tmp/$name
+                 tar -c -C /tmp $name | podman import --quiet - localhost/old-$name:1
+             done
+             for name in jackett jackui postgres caddy; do
+                 sed -i "s|^Image=.*|Image=localhost/old-$name:1|" $units/jacktv-$name.container
+             done
+             vpn=$(sed -n s/^Image=//p $units/jacktv-vpn.container)
+             podman tag $vpn localhost/same-vpn:1
+             sed -i "s|^Image=.*|Image=localhost/same-vpn:1|" $units/jacktv-vpn.container
+             podman create --name other localhost/old-jackett:1 true
+             mkdir -p $units/jacktv-postgres.container.d
+             printf '[Container]\nImage=localhost/old-postgres:1\n' \
+                 > $units/jacktv-postgres.container.d/image.conf"#,
+        );
+
+        let install = environment.run_install_as("root");
+
+        assert_eq!(install.status, 0, "{}", install.stderr);
+        assert_eq!(
+            environment.run_ok(
+                "podman images --format '{{.Repository}}' | grep localhost | LC_ALL=C sort"
+            ),
+            "localhost/old-jackett\nlocalhost/old-mine\nlocalhost/old-postgres\n\
+             localhost/same-vpn"
+        );
+    }
+}
+
+mod broken_unit_file {
+    use super::*;
+
+    #[test]
+    fn is_replaced() {
+        const CADDYFILE: &str = "/etc/containers/systemd/Caddyfile";
+
+        let environment = Environment::boot_with_fake_units(&IMAGE);
+        // isn't valid UTF-8
+        environment.run_ok(&format!("printf '# caf\\351' > {CADDYFILE}"));
+
+        let install = environment.run_install_as("root");
+
+        assert_eq!(install.status, 0, "{}", install.stderr);
+        assert!(
+            install.stdout.contains(&format!("Replaced '{CADDYFILE}'.")),
+            "{}",
+            install.stdout
+        );
+        environment.run_ok(&format!("grep -q reverse_proxy {CADDYFILE}"));
+    }
+}
+
+mod ctrl_c_during_systemctl {
+    use super::*;
+
+    #[test]
+    fn keeps_units() {
+        let environment = Environment::boot_with_fake_units(&IMAGE);
+        environment.replace_command(
+            "systemctl",
+            r#"[ "$1" = daemon-reload ] || exit 0
+echo Waiting > /dev/tty
+exec sleep 30"#,
+        );
+        // saves the address because the first run asks for a domain
+        environment.run_ok(&format!(
+            "mkdir /etc/jacktv && echo JACKTV_PUBLIC_IP=203.0.113.5 > {ENV_FILE}"
+        ));
+
+        let install = environment.run_install_while_waiting("", "printf '\\003'");
+
+        assert_eq!(install.status, 130, "{}", install.stdout);
+        assert!(
+            install
+                .stdout
+                .contains("Canceled. Everything that was installed stays."),
+            "{}",
+            install.stdout
+        );
+        environment.run_ok("test -e /etc/containers/systemd/jacktv.pod");
+    }
+}
+
+mod ctrl_c_after_dns_wait {
+    use super::*;
+
+    #[test]
+    fn keeps_units() {
+        let environment = Environment::boot_with_fake_units(&IMAGE);
+        environment.replace_command("curl", "exit 1");
+        // only looks up names in `/etc/hosts` because the tests don't send DNS queries
+        environment.run_ok("sed -i 's/^hosts:.*/hosts: files/' /etc/nsswitch.conf");
+
+        let install = environment.run_install_with_steps(
+            "--public-ip 203.0.113.5 --domain watch.example.com",
+            &[
+                (
+                    "Waiting for watch.example.com to resolve",
+                    "echo 203.0.113.5 watch.example.com >> /etc/hosts",
+                ),
+                ("Waiting for https://watch.example.com", "printf '\\003'"),
+            ],
+        );
+
+        assert_eq!(install.status, 130, "{}", install.stdout);
+        for text in [
+            "Waiting for https://watch.example.com",
+            "Canceled. Everything that was installed stays.",
+        ] {
+            assert!(install.stdout.contains(text), "{}", install.stdout);
+        }
+        environment.run_ok("test -e /etc/containers/systemd/jacktv.pod");
+    }
+}
+
+mod second_install {
+    use super::*;
+
+    #[test]
+    fn stops_until_first_ends() {
+        let environment = Environment::boot_with_fake_units(&IMAGE);
+        environment.replace_command(
+            "systemctl",
+            "[ \"$1\" = daemon-reload ] || exit 0\ntouch /tmp/reloading\nexec sleep 300",
+        );
+        environment.run_ok(
+            "setsid jacktv install --public-ip 203.0.113.5 > /dev/null 2>&1 < /dev/null &
+             echo $! > /tmp/pid
+             timeout 60 sh -c 'until test -e /tmp/reloading; do sleep 0.1; done'",
+        );
+
+        let second = environment.run_install_as("root");
+
+        assert_eq!(second.status, 1);
+        assert_eq!(second.stdout, "");
+        assert_eq!(
+            second.stderr,
+            "error: 'jacktv install' is already running\n"
+        );
+
+        // kills only `jacktv` because the command that it has started must not keep the lock
+        environment.run_ok("kill -KILL $(cat /tmp/pid) && pgrep -x sleep -a | grep 300");
+        environment.replace_command("systemctl", "");
+        let third = environment.run_install_as("root");
+
+        assert_eq!(third.status, 0, "{}", third.stderr);
+    }
+}
+
+mod without_root {
+    use super::*;
+
+    #[test]
+    fn changes_nothing() {
+        let environment = Environment::boot_with_fake_units(&IMAGE);
 
         let install = environment.run_install_as("nobody");
 

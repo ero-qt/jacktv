@@ -1,9 +1,9 @@
-use std::{
-    io,
-    process::{Command, Output},
-};
+use std::io;
 
-use super::Print;
+use super::{
+    Print,
+    command::{command_error, run, run_ok},
+};
 
 const NAME: &str = "jacktv";
 /// Exit code of `getent` for a name that doesn't exist.
@@ -24,10 +24,7 @@ impl User {
         }
 
         // uses the full path because `su` without `-` leaves `/usr/sbin` out of `PATH`
-        let useradd = run("/usr/sbin/useradd", &["--system", NAME])?;
-        if !useradd.status.success() {
-            return Err(command_error("/usr/sbin/useradd", &useradd));
-        }
+        run_ok("/usr/sbin/useradd", &["--system", NAME])?;
         print(&format!("Created the user '{NAME}'."));
 
         Self::find()?.ok_or_else(|| io::Error::other(format!("can't find the new user '{NAME}'")))
@@ -52,19 +49,4 @@ impl User {
             ))),
         }
     }
-}
-
-fn run(program: &str, arguments: &[&str]) -> io::Result<Output> {
-    Command::new(program)
-        .args(arguments)
-        .output()
-        .map_err(|error| io::Error::new(error.kind(), format!("can't run '{program}': {error}")))
-}
-
-fn command_error(program: &str, output: &Output) -> io::Error {
-    io::Error::other(format!(
-        "'{program}' failed ({}): {}",
-        output.status,
-        String::from_utf8_lossy(&output.stderr).trim_end()
-    ))
 }

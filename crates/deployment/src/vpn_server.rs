@@ -120,6 +120,11 @@ print(urllib.request.urlopen(request, timeout=10, context=context).read().decode
         ));
     }
 
+    /// Allows the connections that `block_port` rejects.
+    pub fn unblock_ports(&self) {
+        self.run_ok("nft delete table ip blocked");
+    }
+
     pub fn echo_url(&self) -> String {
         format!("http://{}:{ECHO_PORT}/", self.address)
     }

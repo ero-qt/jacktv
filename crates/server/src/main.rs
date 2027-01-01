@@ -31,7 +31,7 @@ struct Arguments {
 
 #[derive(Subcommand)]
 enum Command {
-    /// Save the server's address and create jacktv's user, passwords and keys
+    /// Install or update jacktv's units and settings and start the setup page
     Install {
         /// Public IPv4 address of this server
         #[arg(long, value_name = "ADDRESS", value_parser = parse_public_ip)]
@@ -61,7 +61,14 @@ fn install(public_ip: Option<Ipv4Addr>, domain: Option<Domain>) -> ExitCode {
     match result {
         Ok(()) => ExitCode::SUCCESS,
         Err(InstallError::Canceled) => {
-            eprintln!("Canceled. Nothing was changed.");
+            eprintln!("Canceled. The units and settings are unchanged.");
+            ExitCode::from(CANCELED)
+        }
+        Err(InstallError::Interrupted) => {
+            eprintln!(
+                "Canceled. Everything that was installed stays. Run 'sudo jacktv install' again to \
+                 finish."
+            );
             ExitCode::from(CANCELED)
         }
         Err(InstallError::Failed(error)) => {

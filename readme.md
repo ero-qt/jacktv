@@ -42,7 +42,7 @@ TCP ports 80 and 443 have to be reachable from the internet. The other services 
 
 ## Systems
 
-The units need Podman 5.4 or newer. They are tested on Debian 13 and Ubuntu 26.04 on x86-64. Install `polkitd` too, and `catatonit` if you install Podman with `--no-install-recommends`.
+The units need Podman 5.4 or newer. They are tested on Debian 13 and Ubuntu 26.04 on x86-64. Install `curl`, `ca-certificates` and `polkitd` too, and `catatonit` if you install Podman with `--no-install-recommends`.
 
 ## Build
 
@@ -54,15 +54,66 @@ just build
 sudo install target/release/jacktv /usr/local/bin
 ```
 
-## Configure
+## Install
 
 ```sh
 sudo jacktv install
 ```
 
-This saves the server's public IPv4 address as `JACKTV_PUBLIC_IP` and your [domain](#domain) as `JACKTV_DOMAIN` in `/etc/jacktv/env`. It also creates the user `jacktv` and the folder `/var/lib/jacktv` with random passwords and keys. Only root and `jacktv` can open the folder. If you run the command again, it only adds what's missing. Only 1 `jacktv install` can run at a time.
+This installs and starts the units and prints a one-time link to the [setup page](#setup-page):
 
-`jacktv install` keeps a saved address. If no address is saved, it uses the server's own address if it's public. It asks for the address in these cases:
+```text
+Open this link to create your account:
+
+https://watch.example.com/#<code>
+```
+
+1. It finds the server's [public address](#public-address) and asks for your [domain](#domain).
+2. It creates the user `jacktv` and the [settings](#settings).
+3. It pulls the images and writes the [units](#change-the-units).
+4. It starts `jacktv-caddy` and `jacktv` and lets them start at boot.
+5. It waits up to 2 minutes until the setup page answers with a valid [certificate](#certificate). If it doesn't, the command shows Caddy's reason and returns exit code 1.
+
+The link only appears in a terminal. Another run creates a new link and the old one stops working. After you've created the account, the command shows the address of the setup page instead.
+
+### Update
+
+Install the new `jacktv` in `/usr/local/bin` and run `sudo jacktv install` again. It keeps your settings, pulls new images and replaces changed units:
+
+| Changed | Restarts |
+|---|---|
+| `jacktv-caddy`, `Caddyfile`, address or domain | `jacktv-caddy` |
+| `jacktv`, its unit or the address | `jacktv`, and then the VPN and the apps because of the [VPN test](#vpn-test) |
+| units of the VPN or the apps | `jacktv`, the VPN and the apps |
+
+After the setup page answers, it removes the old images of the replaced units, except images that a [drop-in](#change-the-units) or another container still uses.
+
+Everything else keeps running. `jacktv-caddy` also restarts if the setup page doesn't answer. If the command fails or you press Ctrl+C, run it again to finish. Only 1 `jacktv install` can run at a time.
+
+### Change the units
+
+| Folder | Files |
+|---|---|
+| `/etc/containers/systemd` | units of the containers, network and pod, `Caddyfile`, `jacktv-vpn-rules.txt` |
+| `/etc/systemd/system` | `jacktv.service` |
+| `/etc/polkit-1/rules.d` | `50-jacktv.rules`, lets the user `jacktv` start and stop `jacktv-vpn`, `jacktv-postgres`, `jacktv-jackett` and `jacktv-jackui` without root |
+| `/etc/tmpfiles.d` | `50-jacktv.conf`, creates the folders for the [log files](#log-files) and [`jacktv`'s socket](#ports) |
+
+`jacktv install` replaces changes in these files. Put your own settings in a drop-in, which it doesn't touch, like `/etc/containers/systemd/jacktv-jackui.container.d/timezone.conf`:
+
+```ini
+[Container]
+Environment=TZ=Europe/Berlin
+```
+
+```sh
+sudo systemctl daemon-reload
+sudo systemctl restart jacktv  # restarts the VPN and the apps too, use jacktv-caddy for Caddy's drop-ins
+```
+
+### Public address
+
+`jacktv install` saves the server's public IPv4 address as `JACKTV_PUBLIC_IP` and your [domain](#domain) as `JACKTV_DOMAIN` in `/etc/jacktv/env`. It keeps a saved address. If no address is saved, it uses the server's own address if it's public. It asks for the address in these cases:
 
 - no address is saved and the server only has a private address because it's behind NAT,
 - the server has a new public address and the saved address doesn't belong to the server.
@@ -75,7 +126,9 @@ Use `--public-ip` to set or change the address without a question:
 sudo jacktv install --public-ip 203.0.113.5
 ```
 
-Restart `jacktv-caddy` and `jacktv` after you change the address because they only read it when they start. After you change the [domain](#domain), you only have to restart `jacktv-caddy`.
+### Settings
+
+The folder `/var/lib/jacktv` has random passwords and keys. Only root and `jacktv` can open it. Another run only adds what's missing.
 
 | File in `/var/lib/jacktv` | Variable | Value |
 |---|---|---|
@@ -132,7 +185,7 @@ Waiting for watch.example.com to resolve to 203.0.113.5
 - Without a terminal, `jacktv install` doesn't wait. It returns exit code 1 if the domain doesn't resolve to the server.
 - Enter a name with non-ASCII characters in its `xn--` form.
 
-Remove the line with `JACKTV_DOMAIN` from `/etc/jacktv/env` and restart `jacktv-caddy` to use the IP address again.
+Remove the line with `JACKTV_DOMAIN` from `/etc/jacktv/env` and run `sudo jacktv install` to use the IP address again.
 
 ### Jackett's API key
 
@@ -144,20 +197,6 @@ Remove the line with `JACKTV_DOMAIN` from `/etc/jacktv/env` and restart `jacktv-
 sudo systemctl stop jacktv-vpn
 sudo podman volume rm jacktv-jackett
 ```
-
-## Install
-
-```sh
-sudo install -d /etc/containers/systemd
-sudo install -m 644 deploy/*.container deploy/jacktv.network deploy/jacktv.pod /etc/containers/systemd
-sudo install -m 644 deploy/jacktv-vpn-rules.txt deploy/Caddyfile /etc/containers/systemd
-sudo install -m 644 deploy/50-jacktv.rules /etc/polkit-1/rules.d
-sudo systemctl daemon-reload
-# pulls the images first because systemd gives each unit 90 seconds to start
-sed -n 's/^Image=//p' deploy/*.container | xargs -n 1 sudo podman pull
-```
-
-`50-jacktv.rules` lets the user `jacktv` start and stop `jacktv-vpn`, `jacktv-postgres`, `jacktv-jackett` and `jacktv-jackui` without root.
 
 ## Use
 
@@ -174,36 +213,7 @@ Only `jacktv` and `jacktv-caddy` start at boot. `jacktv` then tests the VPN and 
 
 ## Setup page
 
-You create an account on the setup page with a one-time link and log in there with its name and password. The first account is an admin and can add the VPN's WireGuard file there.
-
-Create the folder for the [log files](#log-files) and the folder for [`jacktv`'s socket](#ports). Caddy needs the folder for the socket before it starts:
-
-```sh
-sudo install -m 644 deploy/50-jacktv.conf /etc/tmpfiles.d
-sudo systemd-tmpfiles --create 50-jacktv.conf
-```
-
-Start Caddy before `jacktv` because the [VPN test](#vpn-test) needs `/whoami`:
-
-```sh
-sudo install -m 644 deploy/jacktv.service /etc/systemd/system
-sudo systemctl daemon-reload
-sudo systemctl start jacktv-caddy
-sudo systemctl enable --now jacktv
-```
-
-Create a link as the user `jacktv`:
-
-```sh
-sudo -u jacktv sh <<'EOF'
-code=$(od -An -v -N32 -tx1 /dev/urandom | tr -d ' \n')
-install -d -m 700 /var/lib/jacktv/links
-touch "/var/lib/jacktv/links/$(printf %s "$code" | sha256sum | cut -d ' ' -f 1)"
-echo "https://203.0.113.5/#$code"
-EOF
-```
-
-Replace the IP address with yours or with your [domain](#domain).
+You create an account on the setup page with the one-time link from [`sudo jacktv install`](#install) and log in there with its name and password. The first account is an admin and can add the VPN's WireGuard file there.
 
 Anyone who has the link can create the account, so keep it secret until you've used it. Creating the account also logs you in.
 
@@ -243,6 +253,7 @@ Caddy also gets a certificate for the domain if `JACKTV_DOMAIN` is set. The IP a
 
 - `jacktv-caddy` doesn't start if `JACKTV_PUBLIC_IP` isn't an IPv4 address or `JACKTV_DOMAIN` isn't a domain in lowercase.
 - `jacktv-caddy` tries to start again every 5 seconds after an error, for example while another program uses port 80.
+- `jacktv install` returns an error if another program uses port 443 and answers instead of `jacktv`.
 - Browsers can't open the setup page if `JACKTV_PUBLIC_IP` is another server's address or `JACKTV_DOMAIN` resolves to one because Caddy doesn't get a certificate then.
 - The certificates are in the volume `jacktv-caddy`.
 

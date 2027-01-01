@@ -80,10 +80,7 @@ mod old_address {
 
         let text = "# mine\nTZ=Europe/Berlin\nJACKTV_PUBLIC_IP=203.0.113.5\n";
         assert_eq!(fs::read_to_string(&file).unwrap(), text);
-        assert!(
-            output.contains("Restart 'jacktv-caddy' and 'jacktv'"),
-            "{output}"
-        );
+        assert!(output.contains("Set JACKTV_PUBLIC_IP"), "{output}");
 
         assert_eq!(save(&env_dir), "");
         assert_eq!(fs::read_to_string(&file).unwrap(), text);
@@ -108,8 +105,7 @@ mod domain {
         assert_eq!(
             output,
             format!(
-                "Set JACKTV_DOMAIN to watch.example.com in '{}'.\nRestart 'jacktv-caddy' because \
-                 it only reads the domain when it starts.\n",
+                "Set JACKTV_DOMAIN to watch.example.com in '{}'.\n",
                 file.display()
             )
         );
@@ -141,11 +137,9 @@ mod domain {
             fs::read_to_string(&file).unwrap(),
             "# my server\nJACKTV_PUBLIC_IP=203.0.113.5\nJACKTV_DOMAIN=watch.example.com\n"
         );
-        assert_eq!(output.matches("Restart ").count(), 1, "{output}");
-        assert!(
-            output.contains("Restart 'jacktv-caddy' and 'jacktv'"),
-            "{output}"
-        );
+        for variable in ["JACKTV_PUBLIC_IP", "JACKTV_DOMAIN"] {
+            assert!(output.contains(&format!("Set {variable}")), "{output}");
+        }
     }
 }
 
