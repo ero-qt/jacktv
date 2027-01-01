@@ -5,6 +5,7 @@ mod install_units;
 mod isolation;
 mod jackett_key;
 mod logs;
+mod memory;
 mod polkit;
 mod program;
 mod shutdown;

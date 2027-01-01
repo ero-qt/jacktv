@@ -14,9 +14,15 @@ Volume=jacktv-jackui:/data:U
 EnvironmentFile=/var/lib/jacktv/jackui.env
 Environment=JACKETT_URL=http://localhost:9117
 Environment=JACKUI_PG_HOST=localhost
+# keeps downloads out of the cache folder because JackUI would count them as part of the cache
+Environment=JACKUI_DOWNLOAD_DIR=/data/downloads
+# turns off the copies of files from slow disks because they have their own limit of 50 GB
+Environment=JACKUI_DISABLE_LOCAL_CACHE=true
+Environment=JACKUI_GOMEMLIMIT=512MiB
 
 # uses the stop time from JackUI's docker-compose.yml because JackUI finishes its uploads and transfers first
 StopTimeout=75
 
 [Service]
+MemoryMax=60%
 ExecStopPost=-/usr/bin/systemd-run --quiet --collect --wait --property=StandardOutput=truncate:/run/jacktv/%N.log journalctl --unit=%n --identifier=%N --invocation=${INVOCATION_ID} --lines=100 --output=short-iso --no-hostname

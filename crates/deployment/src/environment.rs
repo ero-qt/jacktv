@@ -22,6 +22,9 @@ static PULL_LOCK: Mutex<()> = Mutex::new(());
 // `volume already exists` when 2 containers create the volume with the images at once
 static CREATE_LOCK: Mutex<()> = Mutex::new(());
 
+/// Folder with `root-slice.conf`, which turns the memory controller off.
+const ROOT_SLICE_DIR: &str = "/etc/systemd/system/-.slice.d";
+
 /// A server that runs systemd and has jacktv's units installed.
 pub struct Environment {
     pub(super) container: Container<GenericImage>,
@@ -165,6 +168,36 @@ impl Environment {
     // disables whenever the root cgroup is empty
     pub(super) fn occupy_root_cgroup(&self) {
         self.run_ok("sleep infinity > /dev/null 2>&1 &");
+    }
+
+    /// Runs a command while systemd can limit the memory of each unit that starts.
+    ///
+    /// Moves all processes out of the root cgroup because Linux only lets a cgroup without processes
+    /// turn on controllers for its children. `run` only works again after all controllers are off.
+    pub fn run_with_memory_limits(&self, command: &str) -> Output {
+        self.run(&format!(
+            "cd /sys/fs/cgroup && mkdir test && mkdir /run/unused || exit
+             move_processes() {{
+                 for process in $(cat $1/cgroup.procs); do
+                     echo $process > $2/cgroup.procs
+                 done 2> /dev/null
+             }}
+
+             move_processes . test
+             mv {ROOT_SLICE_DIR}/root-slice.conf /run/unused
+             systemctl daemon-reload
+             ({command})
+             status=$?
+
+             mv /run/unused/root-slice.conf {ROOT_SLICE_DIR}
+             systemctl daemon-reload
+             find . -name cgroup.subtree_control -printf '%d %p\n' | sort -rn \
+                 | while read -r _ file; do
+                 for controller in $(cat $file); do echo -$controller > $file; done
+             done
+             move_processes test .
+             exit $status"
+        ))
     }
 
     fn print_logs(&self) -> Result<(), TestcontainersError> {

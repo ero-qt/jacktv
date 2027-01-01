@@ -70,7 +70,7 @@ impl SettingsFile {
     }
 
     /// Adds the variable if it doesn't have a value. Returns its value.
-    fn complete(
+    pub(super) fn complete(
         &mut self,
         variable: &'static str,
         create_value: impl FnOnce() -> io::Result<String>,

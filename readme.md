@@ -44,6 +44,13 @@ TCP ports 80 and 443 have to be reachable from the internet. The other services 
 
 The units need systemd and Podman 5.4 or newer. They are tested on Debian 13 and Ubuntu 26.04 on x86-64.
 
+| Server | RAM | CPU cores |
+|---|---|---|
+| smallest | 2 GB | 2 |
+| recommended | 4 GB | 4 |
+
+These sizes are estimates. JackUI needs most of the memory when it converts a video, especially in 4K.
+
 [`jacktv install`](#install) offers to install these packages with apt if they're missing:
 
 | Package | Used for |
@@ -81,7 +88,7 @@ https://watch.example.com/#<code>
 1. It asks whether it should install missing [packages](#systems).
 2. It finds the server's [public address](#public-address) and asks for your [domain](#domain).
 3. It creates the user `jacktv` and the [settings](#settings).
-4. It pulls the images and writes the [units](#change-the-units).
+4. It pulls the images, sets the size of [JackUI's cache](#cache-and-memory) and writes the [units](#change-the-units).
 5. It starts `jacktv-caddy` and `jacktv` and lets them start at boot.
 6. It waits up to 2 minutes until the setup page answers with a valid [certificate](#certificate). If it doesn't, the command shows Caddy's reason and returns exit code 1.
 
@@ -97,7 +104,7 @@ Install the new `jacktv` in `/usr/local/bin` and run `sudo jacktv install` again
 |---|---|
 | `jacktv-caddy`, `Caddyfile`, address or domain | `jacktv-caddy` |
 | `jacktv`, its unit or the address | `jacktv`, and then the VPN and the apps because of the [VPN test](#vpn-test) |
-| units of the VPN or the apps | `jacktv`, the VPN and the apps |
+| units of the VPN or the apps, or `jackui.env` | `jacktv`, the VPN and the apps |
 
 After the setup page answers, it removes the old images of the replaced units, except images that a [drop-in](#change-the-units) or another container still uses.
 
@@ -141,7 +148,7 @@ sudo jacktv install --public-ip 203.0.113.5
 
 ### Settings
 
-The folder `/var/lib/jacktv` has random passwords and keys. Only root and `jacktv` can open it. Another run only adds what's missing.
+The folder `/var/lib/jacktv` has random passwords and keys and the size of JackUI's cache. Only root and `jacktv` can open it. Another run only adds what's missing.
 
 | File in `/var/lib/jacktv` | Variable | Value |
 |---|---|---|
@@ -151,6 +158,7 @@ The folder `/var/lib/jacktv` has random passwords and keys. Only root and `jackt
 | `jackui.env` | `JACKUI_ADMIN_PASSWORD` | password for the `admin` user |
 | `jackui.env` | `JACKUI_JWT_SECRET` | at least 32 random characters |
 | `jackui.env` | `JACKETT_API_KEY` | same key as in [`jackett_api_key.txt`](#jacketts-api-key) |
+| `jackui.env` | `JACKUI_STREAM_MAX_GB` | size of [JackUI's cache](#cache-and-memory) in GB |
 
 You can add your own variables to the files. If the database password or Jackett's key is different in 2 files, `sudo jacktv install` copies the value from `jackui.env` to the other file. It keeps the old database password as a comment in `postgres.env` because a database that already exists still uses the password from its first start.
 
@@ -164,6 +172,36 @@ sudo install -o jacktv -g jacktv -m 600 wg0.conf /var/lib/jacktv/wireguard
 ```
 
 Gluetun uses `gluetun.conf` instead of `wg0.conf` if both exist in the folder. `jacktv` writes `gluetun.conf` for each [VPN test](#vpn-test), so restart `jacktv` after you change `wg0.conf` yourself. `Endpoint` only has to be an IP address if you start the units without `jacktv` and `gluetun.conf` doesn't exist.
+
+### Cache and memory
+
+JackUI keeps streamed videos in its cache. `jacktv install` limits the cache to half of the free disk space, but at least 10 GB and at most 50 GB. Space that the cache uses already counts as free. Change `JACKUI_STREAM_MAX_GB` in `/var/lib/jacktv/jackui.env` to use another size and restart `jacktv`:
+
+```sh
+sudo systemctl restart jacktv  # restarts the VPN and the apps too
+```
+
+- The size has to be a whole number from 1 on. JackUI doesn't limit the cache for any other value.
+- The cache can get larger than the limit because JackUI doesn't remove videos that are in use.
+- Finished downloads are in `/data/downloads` in the volume `jacktv-jackui` and don't count as part of the cache.
+- JackUI's second cache for files from slow network drives is off.
+
+These units have a memory limit:
+
+| Unit | `MemoryMax` |
+|---|---|
+| `jacktv-jackui` | `60%` of the server's RAM |
+| `jacktv-vpn`, `jacktv-jackett` | `512M` |
+| `jacktv-postgres`, `jacktv-caddy`, `jacktv` | `256M` |
+
+Use a [drop-in](#change-the-units) to change a limit, like `/etc/containers/systemd/jacktv-jackui.container.d/memory.conf`:
+
+```ini
+[Service]
+MemoryMax=70%
+```
+
+The folder for `jacktv`'s drop-ins is `/etc/systemd/system/jacktv.service.d`. A login needs 64 MiB for its password hash, so leave enough memory for it.
 
 ### Domain
 
@@ -372,7 +410,7 @@ The status is then `failed` at the step `check_address`. `jacktv` runs all steps
 
 | Value | Replacement |
 |---|---|
-| values in `vpn.env`, `postgres.env` and `jackui.env` | name of the variable, like `<POSTGRES_PASSWORD>` |
+| values in `vpn.env`, `postgres.env` and `jackui.env` except `JACKUI_STREAM_MAX_GB` | name of the variable, like `<POSTGRES_PASSWORD>` |
 | key in `jackett_api_key.txt` | `<JACKETT_API_KEY>` |
 | keys in the WireGuard file | `<PrivateKey>`, `<PresharedKey>` or `<PublicKey>` |
 | name and address of the VPN server | `<VPN server>` |

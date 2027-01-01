@@ -55,6 +55,11 @@ mod fresh_server {
              ./wireguard/wg0.conf jacktv:jacktv 600"
         );
 
+        // only checks the range because each machine has a different amount of free space
+        environment.run_ok(&format!(
+            "grep -Ex 'JACKUI_STREAM_MAX_GB=([1-4][0-9]|50)' {DATA_DIR}/jackui.env"
+        ));
+
         let read_checksums = || {
             environment.run_ok(&format!(
                 "cd {DATA_DIR} && sha256sum *.env *.txt */wg0.conf"

@@ -385,7 +385,7 @@ mod new_version {
     }
 
     #[test]
-    fn only_restarts_changed_units() {
+    fn only_restarts_what_changed() {
         let environment = boot_with_saved_address();
         let _pebble = environment.prepare_install();
         environment.run_ok(&format!(
@@ -405,6 +405,15 @@ mod new_version {
         assert_eq!(read_runs(), first_runs);
         assert_ne!(read_run(&environment, "jacktv-caddy"), caddy_run);
 
+        // restarts JackUI for a new limit because Podman only reads `jackui.env` at the start
+        let jackui_run = read_run(&environment, "jacktv-jackui");
+        environment.run_ok("sed -i /JACKUI_STREAM_MAX_GB/d /var/lib/jacktv/jackui.env");
+        assert_eq!(environment.run_install_as("root").status, 0);
+        wait_for_apps(&environment);
+        assert_ne!(read_run(&environment, "jacktv-jackui"), jackui_run);
+        let jackui = environment.run_ok("podman inspect jacktv-jackui");
+        assert!(jackui.contains("JACKUI_STREAM_MAX_GB="), "{jackui}");
+
         // starts the apps with older units, like the version before an update
         environment.run_ok(&format!(
             "set -e
@@ -412,6 +421,7 @@ mod new_version {
              podman network rm jacktv
              sed -i s/DisableDNS=true/DisableDNS=false/ {UNIT_DIR}/jacktv.network
              sed -i s/quad9/cloudflare/ {UNIT_DIR}/jacktv-vpn.container
+             sed -i /JACKUI_DOWNLOAD_DIR/d {UNIT_DIR}/jacktv-jackui.container
              mkdir {UNIT_DIR}/jacktv-jackui.container.d
              printf '[Container]\nEnvironment=TZ=Europe/Berlin\n' \
                  > {UNIT_DIR}/jacktv-jackui.container.d/mine.conf
@@ -438,7 +448,9 @@ mod new_version {
             "false"
         );
         let jackui = environment.run_ok("podman inspect jacktv-jackui");
-        assert!(jackui.contains("TZ=Europe/Berlin"), "{jackui}");
+        for variable in ["TZ=Europe/Berlin", "JACKUI_DOWNLOAD_DIR=/data/downloads"] {
+            assert!(jackui.contains(variable), "{variable}: {jackui}");
+        }
         assert_eq!(environment.leaked_packets(), 0);
 
         // a run without changes keeps everything running

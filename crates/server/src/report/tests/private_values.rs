@@ -194,6 +194,19 @@ mod env {
     }
 
     #[test]
+    fn cache_limit_changes_nothing() {
+        let log = "12:10:50 JackUI read 50 files";
+
+        for env in [
+            "JACKUI_STREAM_MAX_GB=50\n",
+            "# JACKUI_STREAM_MAX_GB=50\r\n",
+            "\tJACKUI_STREAM_MAX_GB=50\n",
+        ] {
+            assert_replaced(&with_env(env), &[(log, log)]);
+        }
+    }
+
+    #[test]
     fn empty_values_change_nothing() {
         assert_replaced(&with_env("PASSWORD=\n\nOTHER=\"\""), &[("a b", "a b")]);
     }

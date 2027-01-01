@@ -14,6 +14,7 @@ const PROGRAM: &str = "/usr/local/bin/jacktv";
 
 pub(super) const CADDY: &str = "jacktv-caddy";
 const JACKTV: &str = "jacktv";
+pub(super) const JACKUI: &str = "jacktv-jackui";
 const NETWORK_UNIT: &str = "jacktv-network";
 /// Value of `NetworkName` in `jacktv.network`.
 const NETWORK: &str = "jacktv";
@@ -31,7 +32,7 @@ const TESTED_UNITS: [(&str, &[&str]); 5] = [
     ),
     ("jacktv-postgres", &["jacktv-postgres.container"]),
     ("jacktv-jackett", &["jacktv-jackett.container"]),
-    ("jacktv-jackui", &["jacktv-jackui.container"]),
+    (JACKUI, &["jacktv-jackui.container"]),
 ];
 
 pub(super) async fn pull_missing_images() -> io::Result<()> {
@@ -103,9 +104,9 @@ pub(super) fn load_units() -> io::Result<()> {
     Ok(())
 }
 
-/// Stops the VPN and the apps if one of them runs with an old unit. `jacktv` stops too because it
-/// starts them again after the VPN test.
-pub(super) fn stop_outdated_apps(print: Print) -> io::Result<()> {
+/// Stops the VPN and the apps if one of them runs with an old unit or JackUI runs with an old env
+/// file. `jacktv` stops too because it starts them again after the VPN test.
+pub(super) fn stop_outdated_apps(jackui_env_file: &Path, print: Print) -> io::Result<()> {
     // looks at the network itself because its unit keeps a network that exists
     let is_network_outdated = match read_network_time()? {
         Some(time) => was_changed_after(time, &["jacktv.network"])?,
@@ -117,11 +118,14 @@ pub(super) fn stop_outdated_apps(print: Print) -> io::Result<()> {
             is_outdated |= was_changed_after(start, files)?;
         }
     }
+    if let Some(start) = read_start_time(JACKUI)? {
+        is_outdated |= read_change_time(jackui_env_file)? >= start;
+    }
     if !is_outdated {
         return Ok(());
     }
 
-    print("Stopping the VPN and the apps because their units have changed.");
+    print("Stopping the VPN and the apps because their units or settings have changed.");
     // stops `jacktv` first because it would otherwise start the VPN again
     run_ok("systemctl", &["stop", JACKTV])?;
     let units = TESTED_UNITS.map(|(unit, _)| unit);

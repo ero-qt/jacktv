@@ -25,4 +25,5 @@ HealthInterval=5s
 Notify=healthy
 
 [Service]
+MemoryMax=512M
 ExecStopPost=-/usr/bin/systemd-run --quiet --collect --wait --property=StandardOutput=truncate:/run/jacktv/%N.log journalctl --unit=%n --identifier=%N --invocation=${INVOCATION_ID} --lines=100 --output=short-iso --no-hostname

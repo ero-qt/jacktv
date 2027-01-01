@@ -19,6 +19,7 @@ Environment=JACKTV_PUBLIC_IP=${JACKTV_PUBLIC_IP}
 Environment=JACKTV_DOMAIN=${JACKTV_DOMAIN}
 
 [Service]
+MemoryMax=256M
 # reads the file here because systemd then checks that it exists before Podman pulls the image
 EnvironmentFile=/etc/jacktv/env
 # only accepts an address because Caddy would also get a certificate for a host name

@@ -1,4 +1,5 @@
 mod apt;
+mod cache_limit;
 mod command;
 mod ctrl_c;
 mod deploy_files;
@@ -24,6 +25,8 @@ use std::{
 use rustix::process::geteuid;
 
 use crate::{domain::Domain, vpn::VPN_FILE};
+pub(crate) use cache_limit::CACHE_LIMIT;
+use cache_limit::{find_free_volume_bytes, limit_cache};
 use ctrl_c::run_until_ctrl_c;
 use lock::lock;
 use owned_folder::{Outcome, OwnedFolder, check_hard_link_protection};
@@ -79,9 +82,9 @@ impl From<io::Error> for InstallError {
 /// folder with all passwords and keys. Keeps all settings that exist already. Asks for the address
 /// if it can't find the address itself and waits until the domain resolves to the address.
 ///
-/// Then writes and starts the units and waits until the setup page answers with a valid
-/// certificate. Only restarts units that run with old files and removes the images that they don't
-/// use anymore.
+/// Then pulls the images, limits JackUI's cache, writes and starts the units and waits until the
+/// setup page answers with a valid certificate. Only restarts units that run with old files and
+/// removes the images that they don't use anymore.
 pub fn install(
     data_dir: &Path,
     env_dir: &Path,
@@ -138,6 +141,7 @@ fn install_jacktv(
     };
     run_until_ctrl_c(install_units(
         &env_dir.join(ENV_FILE),
+        &data_dir,
         public_ip,
         &page,
         print,
@@ -150,12 +154,15 @@ fn install_jacktv(
 
 async fn install_units(
     env_file: &Path,
+    data_dir: &OwnedFolder,
     public_ip: Ipv4Addr,
     page: &SetupPage,
     print: Print<'_>,
 ) -> io::Result<()> {
     // pulls the images before it writes the units because the old units keep working if this fails
     pull_missing_images().await?;
+    // reads the free space after the pull because the images can be on the same disk as the cache
+    limit_cache(data_dir, find_free_volume_bytes, print)?;
     let replaced_images = deploy_files::write_all(print)?;
     load_units()?;
 
@@ -167,7 +174,7 @@ async fn install_units(
     if is_page_down || is_caddy_outdated(env_file)? {
         restart(CADDY, print)?;
     }
-    stop_outdated_apps(print)?;
+    stop_outdated_apps(&data_dir.path(JACKUI_ENV_FILE), print)?;
     start_jacktv(public_ip, print)?;
 
     page.wait(caddy_start, print).await?;
@@ -322,6 +329,7 @@ fn print_change(file: &SettingsFile, path: &Path, print: Print) {
 
 #[cfg(test)]
 mod tests {
+    mod cache_limit;
     mod env_file;
     mod files;
     mod first_link;

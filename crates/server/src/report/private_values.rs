@@ -9,7 +9,7 @@ use std::{
 use crate::{
     ACCOUNTS_FILE, GLUETUN_FILE, Settings, VPN_FILE,
     accounts::read_names,
-    install::{JACKETT_KEY_FILE, JACKUI_ENV_FILE, POSTGRES_ENV_FILE},
+    install::{CACHE_LIMIT, JACKETT_KEY_FILE, JACKUI_ENV_FILE, POSTGRES_ENV_FILE},
     vpn::{ENV_FILE, VpnStatus},
 };
 
@@ -75,7 +75,11 @@ impl PrivateValues {
     pub(super) fn add_env(&mut self, env: &str) {
         for line in env.lines() {
             let (name, value) = line.split_once('=').unwrap_or(("value", line));
-            let name = name.trim_start_matches(['#', ' ']);
+            let name = name.trim_start_matches(['#', ' ', '\t']);
+            // skips the cache limit because other numbers in the log can have the same value
+            if name == CACHE_LIMIT {
+                continue;
+            }
 
             self.add(value, name);
             if let Ok(json) = serde_json::from_str(value.trim().trim_matches('\'')) {
