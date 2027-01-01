@@ -1,0 +1,101 @@
+name: release
+
+on:
+  push:
+    tags: ['[0-9]+.[0-9]+.[0-9]+']
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  check:
+    name: check the tag
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - name: check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # also gets `main`, which the next step compares the tag with
+          fetch-depth: 0
+          persist-credentials: false
+      - name: check the version and the branch
+        run: sh scripts/check-tag.sh "$GITHUB_REF_NAME"
+      - name: check the ci run of the commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: sh scripts/check-ci.sh
+
+  # doesn't restore a cache because other workflow runs can write to it
+  build:
+    name: build on ${{ matrix.arch }}
+    needs: check
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    strategy:
+      matrix:
+        include:
+          - { arch: x86_64, runner: ubuntu-24.04 }
+          - { arch: aarch64, runner: ubuntu-24.04-arm }
+    steps:
+      - name: check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: install the toolchain
+        run: rustup toolchain install
+      - name: install Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: web/.node-version
+          package-manager-cache: false
+      - name: install the web packages
+        working-directory: web
+        run: npm ci
+      - name: build the page
+        working-directory: web
+        run: npm run build
+      - name: build the program
+        run: cargo build --locked --release --package server
+      - name: rename the program
+        env:
+          ARCH: ${{ matrix.arch }}
+        run: mv target/release/jacktv "jacktv-$ARCH"
+      - name: upload the program
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: jacktv-${{ matrix.arch }}
+          path: jacktv-${{ matrix.arch }}
+          if-no-files-found: error
+
+  release:
+    name: create a draft release
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - name: check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: download the programs
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          path: release
+          merge-multiple: true
+      - name: fill in the install script
+        run: sh scripts/fill-install-script.sh "$GITHUB_REF_NAME" release > release/install.sh
+      - name: create the draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" --draft --verify-tag --generate-notes \
+            release/install.sh release/jacktv-x86_64 release/jacktv-aarch64

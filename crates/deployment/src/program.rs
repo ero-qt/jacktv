@@ -142,16 +142,21 @@ impl Environment {
         self.run_install_with_steps(options, &[("Waiting", command)])
     }
 
-    /// Runs `jacktv install` with these options in a terminal. Each step has a text and a command.
-    /// Waits until the terminal shows the text and then types the output of the command.
+    /// Runs `jacktv install` with these options and steps in a terminal.
     pub fn run_install_with_steps(&self, options: &str, steps: &[(&str, &str)]) -> Output {
+        self.run_in_terminal_with_steps(&format!("{} {options}", install_command()), steps)
+    }
+
+    /// Runs `command` in a terminal. Each step has a text and a command. Waits until the terminal
+    /// shows the text and then types the output of the step's command.
+    pub fn run_in_terminal_with_steps(&self, command: &str, steps: &[(&str, &str)]) -> Output {
         let steps: String = steps
             .iter()
-            .map(|(text, command)| {
+            .map(|(text, answer)| {
                 format!(
                     "timeout 60 sh -c \
                          'until grep -q \"{text}\" {TERMINAL_OUTPUT_FILE}; do sleep 0.1; done'
-                     {command}\n"
+                     {answer}\n"
                 )
             })
             .collect();
@@ -160,12 +165,11 @@ impl Environment {
             "echo > {TERMINAL_OUTPUT_FILE}
              {{
                  {steps}
-             }} | timeout 240 script --quiet --flush --return --command '{} {options}' /dev/null \
+             }} | timeout 240 script --quiet --flush --return --command '{command}' /dev/null \
                  > {TERMINAL_OUTPUT_FILE}
              status=$?
              cat {TERMINAL_OUTPUT_FILE}
-             exit $status",
-            install_command()
+             exit $status"
         ))
     }
 

@@ -24,6 +24,7 @@ const CANCELED: u8 = 130;
 
 /// Serve jacktv's setup page
 #[derive(Parser)]
+#[command(name = "jacktv", version)]
 struct Arguments {
     #[command(subcommand)]
     command: Option<Command>,

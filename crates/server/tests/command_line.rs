@@ -49,6 +49,21 @@ mod help {
     }
 }
 
+mod version {
+    use super::*;
+
+    #[test]
+    fn is_printed() {
+        let output = run(&["--version"]);
+
+        assert_eq!(output.status.code(), Some(0));
+        assert_eq!(
+            text(&output.stdout),
+            format!("jacktv {}\n", env!("CARGO_PKG_VERSION"))
+        );
+    }
+}
+
 mod unknown_command {
     use super::*;
 

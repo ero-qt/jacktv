@@ -42,7 +42,7 @@ TCP ports 80 and 443 have to be reachable from the internet. The other services 
 
 ## Systems
 
-The units need systemd and Podman 5.4 or newer. They are tested on Debian 13 and Ubuntu 26.04 on x86-64.
+The units need systemd and Podman 5.4 or newer. They are tested on Debian 13 and Ubuntu 26.04, on x86-64 and ARM64.
 
 | Server | RAM | CPU cores |
 |---|---|---|
@@ -61,23 +61,13 @@ These sizes are estimates. JackUI needs most of the memory when it converts a vi
 | `polkitd` | permission for `jacktv` to start and stop the VPN and the apps |
 | `curl`, `ca-certificates` | check of the setup page's certificate |
 
-## Build
-
-You need [Rust](https://rust-lang.org), [Node.js](https://nodejs.org) 26 and [just](https://just.systems) to build `jacktv`.
-
-```sh
-just setup  # installs the web packages
-just build
-sudo install target/release/jacktv /usr/local/bin
-```
-
 ## Install
 
 ```sh
-sudo jacktv install
+curl -fsSL https://github.com/ero-qt/jacktv/releases/latest/download/install.sh | sudo sh
 ```
 
-This installs and starts the units and prints a one-time link to the [setup page](#setup-page):
+The script downloads `jacktv`, checks its SHA-256 checksum and saves it as `/usr/local/bin/jacktv`. Then it runs `jacktv install`, which installs and starts the units and prints a one-time link to the [setup page](#setup-page):
 
 ```text
 Open this link to create your account:
@@ -85,7 +75,7 @@ Open this link to create your account:
 https://watch.example.com/#<code>
 ```
 
-1. It asks whether it should install missing [packages](#systems).
+1. `jacktv install` asks whether it should install missing [packages](#systems).
 2. It finds the server's [public address](#public-address) and asks for your [domain](#domain).
 3. It creates the user `jacktv` and the [settings](#settings).
 4. It pulls the images, sets the size of [JackUI's cache](#cache-and-memory) and writes the [units](#change-the-units).
@@ -96,9 +86,32 @@ If you answer no or there is no terminal, it shows the command that installs the
 
 The link only appears in a terminal. Another run creates a new link and the old one stops working. After you've created the account, the command shows the address of the setup page instead.
 
+### Options
+
+| Option | Value |
+|---|---|
+| `--domain` | [domain](#domain) for the setup page |
+| `--public-ip` | server's [public IPv4 address](#public-address) |
+
+Put the options after `sh -s --`:
+
+```sh
+curl -fsSL https://github.com/ero-qt/jacktv/releases/latest/download/install.sh | sudo sh -s -- --domain watch.example.com
+```
+
+You can also use them with `sudo jacktv install` when `jacktv` is already installed.
+
+### Read the script first
+
+```sh
+curl -fsSLO https://github.com/ero-qt/jacktv/releases/latest/download/install.sh
+less install.sh
+sudo sh install.sh
+```
+
 ### Update
 
-Install the new `jacktv` in `/usr/local/bin` and run `sudo jacktv install` again. It keeps your settings, pulls new images and replaces changed units:
+Run the [install command](#install) again. It replaces `jacktv` if there is a newer release, keeps your settings, pulls new images and replaces changed units:
 
 | Changed | Restarts |
 |---|---|
@@ -437,12 +450,23 @@ Each unit writes its last 100 log lines to `/run/jacktv` when it stops, so `jack
 
 The report only uses a file from the failed run.
 
+## Build
+
+You need [Rust](https://rust-lang.org), [Node.js](https://nodejs.org) 26 and [just](https://just.systems) to build `jacktv`.
+
+```sh
+just setup  # installs the web packages
+just build
+sudo install target/release/jacktv /usr/local/bin
+sudo jacktv install
+```
+
 ## Checks
 
 ```sh
 just check           # checks the formatting, lints and types
 just test            # tests the setup page
-just test debian_13  # builds jacktv and tests it with the units in containers, also works with ubuntu_26_04
+just test debian_13  # builds jacktv, tests the release scripts and the units in containers, also works with ubuntu_26_04
 ```
 
 The container tests need the `podman` command, the `wireguard` kernel module and Podman's socket in `DOCKER_HOST`, like `unix:///run/user/1000/podman/podman.sock`. The tests get their certificates from [Pebble](https://github.com/letsencrypt/pebble) instead of Let's Encrypt. They run one at a time. Set `RUST_TEST_THREADS=4` to run 4 at once, each one needs about 1.2 GB of memory.

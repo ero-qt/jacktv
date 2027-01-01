@@ -10,7 +10,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/2.0.0/),
 
 - Added Podman Quadlet units that run JackUI, Jackett and Postgres behind a WireGuard VPN.
 - Added the `jacktv` program that serves the setup page, where a one-time link creates an account.
-- Added `jacktv install`, which installs and starts all units and prints a one-time link for the first account after the setup page has a valid certificate. If Caddy doesn't get a certificate, it shows Caddy's reason. It first asks whether it should install missing packages like Podman with apt. It creates the user `jacktv` and the settings files in `/var/lib/jacktv` with random passwords and keys. It also saves the server's public IPv4 address in `/etc/jacktv/env` and asks for the address if the server's own address is private. `--public-ip` sets the address without a question. It asks for an optional domain on the first run or takes it from `--domain`. It then waits until the domain resolves to the server. Another run updates the units, only restarts what has changed and keeps the settings.
+- Added `jacktv install`, which installs and starts all units and waits until the setup page has a valid certificate. If Caddy doesn't get a certificate, the command shows Caddy's reason.
+- Added a one-time link for the first account, which `jacktv install` prints at the end.
+- Added a question in `jacktv install` whether it should install missing packages like Podman with apt.
+- Added the user `jacktv` and the settings files in `/var/lib/jacktv` with random passwords and keys. `jacktv install` creates both.
+- Added `--public-ip` to `jacktv install`. Without it, the command uses the server's own public IPv4 address, or asks for the address if the server's own address is private.
+- Added `--domain` to `jacktv install`. Without it, the command asks for an optional domain on the first run. It waits until the domain resolves to the server.
+- Added updates with `jacktv install`. Another run keeps the settings, only restarts what has changed and removes the old images.
+- Added `install.sh`, which downloads `jacktv` for x86-64 or ARM64, checks its checksum and runs `jacktv install`. The same command updates `jacktv`.
+- Added `jacktv --version`.
 - Added a limit for JackUI's cache. `jacktv install` sets `JACKUI_STREAM_MAX_GB` in `/var/lib/jacktv/jackui.env` to half of the free disk space, but at least 10 GB and at most 50 GB. It keeps a value that is already there. Finished downloads don't count as part of the cache.
 - Added memory limits for `jacktv` and the units of the containers.
 - Added HTTPS for the setup page at the server's public IPv4 address. The unit `jacktv-caddy` gets the certificate from Let's Encrypt. The setup page can also be on a domain with its own certificate, and the IP address then redirects there.
