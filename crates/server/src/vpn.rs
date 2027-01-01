@@ -15,7 +15,7 @@ use std::{
 
 use crate::private_file;
 pub(crate) use gluetun::{ENV_FILE, KEY_VARIABLE, TunnelStatus};
-pub(crate) use vpn_status::{Action, Failure, VpnStatus};
+pub(crate) use vpn_status::{Action, Failure, StepName, VpnStatus};
 pub(crate) use vpn_test::VPN_UNIT;
 
 /// Path of the WireGuard file in the data folder, as the admin sent it.

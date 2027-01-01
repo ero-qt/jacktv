@@ -5,7 +5,8 @@ jacktv helps you set up your own streaming service on your own server. Its Podma
 - The apps only reach the internet and DNS servers through [Gluetun](https://github.com/qdm12/gluetun)'s tunnel.
 - The apps can't reach other services on the server.
 - Everything stops with the VPN container and stays off until you or `jacktv` start the units again.
-- `jacktv` stops the apps when the [VPN stops working](#vpn-checks) and starts them again after a passed test.
+- `jacktv` stops the apps when the [VPN stops working](#vpn-and-app-checks) and starts them again after a passed test.
+- `jacktv` starts an app again after it [crashes](#vpn-and-app-checks).
 
 ## Units
 
@@ -273,7 +274,11 @@ sudo systemctl start jacktv-jackett jacktv-jackui  # starts the VPN and the apps
 
 Only `jacktv` and `jacktv-caddy` start at boot. `jacktv` then tests the VPN and starts the apps. The setup page stays reachable while the VPN is off.
 
-`jacktv` also starts the VPN and the apps again after you stop them because its [VPN checks](#vpn-checks) fail then. Stop `jacktv` first if you want them to stay off.
+`jacktv` [checks the VPN and the apps](#vpn-and-app-checks) every 30 seconds and also starts them again after you stop them. Stop `jacktv` first if you want them to stay off:
+
+```sh
+sudo systemctl stop jacktv jacktv-vpn
+```
 
 ## Setup page
 
@@ -348,7 +353,7 @@ The setup page shows the current action, the result and the time of each step.
 | `status` | `running`, `finished` or `failed`, a failed run is `running` until `jacktv-vpn` or the apps have stopped |
 | `reason` | why the run failed, only for `failed` |
 | `cause` | what went wrong, only for the reasons `no_connection`, `internal` and `app_not_started` |
-| `next_try_seconds` | seconds until `jacktv` [runs all steps again](#vpn-checks), rounded up, or `null` if it doesn't, only for `failed` |
+| `next_try_seconds` | seconds until `jacktv` [runs all steps again](#vpn-and-app-checks), rounded up, or `null` if it doesn't, only for `failed` |
 | `finished_before` | whether a run with the current WireGuard file has finished before |
 | `server` | name or address of the VPN server |
 | `public_ip` | `JACKTV_PUBLIC_IP` |
@@ -374,7 +379,7 @@ The setup page shows the current action, the result and the time of each step.
 | `server_not_found` | `jacktv` didn't find an IPv4 address for the name in `server` |
 | `no_public_ip` | `JACKTV_PUBLIC_IP` isn't an IPv4 address |
 | `internal` | `jacktv` couldn't read or write its files or find the API key in `vpn.env` |
-| `app_not_started` | an app didn't start |
+| `app_not_started` | an app didn't start or [ended too often](#vpn-and-app-checks) |
 
 `cause` has a `type` and these values:
 
@@ -399,14 +404,23 @@ The setup page shows the current action, the result and the time of each step.
 
 `seconds` is the time that `jacktv` or systemd waited. It's `null` for a request that `jacktv` doesn't repeat and for a unit without a time limit in systemd.
 
-### VPN checks
+### VPN and app checks
 
 After all steps have finished, `jacktv` requests `/whoami` through the VPN every 30 seconds. It stops `jacktv-vpn` and the apps in these cases:
 
 - 3 requests in a row don't return an IPv4 address within 10 seconds each.
 - 1 request returns `JACKTV_PUBLIC_IP` or an address that isn't public.
 
-The status is then `failed` at the step `check_address`. `jacktv` runs all steps again after 30 seconds, 1 minute, 2 minutes and then every 5 minutes until they finish. The setup page shows `Apps stopped` and the time until the next try. A new WireGuard file or `Try again` starts a run at once.
+The status is then `failed` at the step `check_address`.
+
+After each request that returns the VPN's address, `jacktv` also looks at the units of Jackett, Postgres and JackUI. It starts an app again if its unit is off. The status stays `finished` and the VPN stays on. `jacktv` stops the apps but not `jacktv-vpn` in these cases:
+
+- An app is off again after 3 restarts within 10 minutes. Restarts of all apps count together.
+- A restart fails, for example because JackUI doesn't return status 200 within 120 seconds.
+
+The status is then `failed` at the step `start_jackett` for Jackett or `start_jackui` for Postgres and JackUI.
+
+After any of these failures, `jacktv` runs all steps again after 30 seconds, 1 minute, 2 minutes and then every 5 minutes until they finish. The setup page shows `Apps stopped` and the time until the next try. A new WireGuard file or `Try again` starts a run at once. If an app fails soon after a run has finished, the wait gets longer as if that run had failed too. The wait starts at 30 seconds again once the apps have run for 10 minutes without a restart or if the VPN stops working after a finished run.
 
 `jacktv` also repeats a run that fails after a restart if `setup_finished` exists. It doesn't repeat a failed run with a new WireGuard file.
 

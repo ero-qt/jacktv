@@ -1,3 +1,5 @@
+mod app_watch;
+
 use std::{io, net::SocketAddr, time::Duration};
 
 use axum::http::{Request, StatusCode, header};
@@ -8,7 +10,7 @@ use crate::{
     cause::Cause,
     http::{self, RequestError, repeat_until_answer},
     setup::Worker,
-    vpn::{Action, Failure, VPN_UNIT, VpnStatus},
+    vpn::{Action, Failure, StepName, VPN_UNIT, VpnStatus},
 };
 
 pub(crate) const JACKETT_UNIT: &str = "jacktv-jackett.service";
@@ -21,30 +23,44 @@ pub(crate) const HEALTH_PATH: &str = "/healthz";
 /// check in JackUI's Dockerfile allows. Includes the first setup of the database.
 const JACKUI_START_LIMIT: Duration = Duration::from_secs(120);
 
+/// The unit of an app and its place in a run.
+struct App {
+    unit: &'static str,
+    step: StepName,
+    start: Action,
+    dependencies: &'static [&'static str],
+}
+
+const JACKETT: App = App {
+    unit: JACKETT_UNIT,
+    step: StepName::StartJackett,
+    start: Action::StartJackett,
+    dependencies: &[VPN_UNIT],
+};
+const POSTGRES: App = App {
+    unit: POSTGRES_UNIT,
+    step: StepName::StartJackui,
+    start: Action::StartPostgres,
+    dependencies: &[VPN_UNIT],
+};
+const JACKUI: App = App {
+    unit: JACKUI_UNIT,
+    step: StepName::StartJackui,
+    start: Action::StartJackui,
+    dependencies: &[VPN_UNIT, POSTGRES_UNIT],
+};
+
 impl<S: System> Worker<S> {
     pub(crate) async fn start_apps(&self, run: u64) -> Result<(), Failure> {
-        self.start_app(run, Action::StartJackett, JACKETT_UNIT, &[VPN_UNIT])
-            .await?;
+        let app_not_started = |(_, cause)| Failure::AppNotStarted { cause };
+
+        self.start_app(run, &JACKETT)
+            .await
+            .map_err(app_not_started)?;
         self.update(run, VpnStatus::finish_step);
 
-        self.start_app(run, Action::StartPostgres, POSTGRES_UNIT, &[VPN_UNIT])
-            .await?;
-        self.start_app(
-            run,
-            Action::StartJackui,
-            JACKUI_UNIT,
-            &[VPN_UNIT, POSTGRES_UNIT],
-        )
-        .await?;
-        self.set_action(run, Action::RequestHealth);
-        let health = repeat_until_answer(Instant::now(), JACKUI_START_LIMIT, || {
-            request_health(self.settings.jackui)
-        })
-        .await;
-        if let Err(cause) = health {
-            let units = [VPN_UNIT, POSTGRES_UNIT, JACKUI_UNIT];
-            let cause = self.check_units(cause, &units).await;
-            return Err(Failure::AppNotStarted { cause });
+        for app in [&POSTGRES, &JACKUI] {
+            self.start_app(run, app).await.map_err(app_not_started)?;
         }
         self.update(run, VpnStatus::finish_step);
 
@@ -59,20 +75,39 @@ impl<S: System> Worker<S> {
         }
     }
 
-    async fn start_app(
-        &self,
-        run: u64,
-        action: Action,
-        unit: &'static str,
-        dependencies: &[&'static str],
-    ) -> Result<(), Failure> {
-        self.set_action(run, action);
-        self.note_start(run, unit);
+    /// Starts an app. For JackUI, also waits until it answers. Returns the failed action with its
+    /// cause.
+    async fn start_app(&self, run: u64, app: &App) -> Result<(), (Action, Cause)> {
+        self.set_action(run, app.start);
+        self.note_start(run, app.unit);
 
-        let start = self.system.start_app(unit).await;
-        self.check_start(start, unit, dependencies)
+        let start = self.system.start_app(app.unit).await;
+        self.check_start(start, app.unit, app.dependencies)
             .await
-            .map_err(|cause| Failure::AppNotStarted { cause })
+            .map_err(|cause| (app.start, cause))?;
+
+        if app.unit == JACKUI_UNIT {
+            self.set_action(run, Action::RequestHealth);
+            self.wait_for_jackui()
+                .await
+                .map_err(|cause| (Action::RequestHealth, cause))?;
+        }
+        Ok(())
+    }
+
+    async fn wait_for_jackui(&self) -> Result<(), Cause> {
+        let health = repeat_until_answer(Instant::now(), JACKUI_START_LIMIT, || {
+            request_health(self.settings.jackui)
+        })
+        .await;
+
+        match health {
+            Ok(()) => Ok(()),
+            Err(cause) => {
+                let units = [VPN_UNIT, POSTGRES_UNIT, JACKUI_UNIT];
+                Err(self.check_units(cause, &units).await)
+            }
+        }
     }
 }
 

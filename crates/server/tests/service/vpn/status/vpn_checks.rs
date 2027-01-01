@@ -20,10 +20,10 @@ use crate::{
     vpn::fakes::{Behavior, PROXY_ERROR, PUBLIC_IP, VPN_ADDRESS, ok, response},
 };
 
-const NO_CONNECTION: &str = "check_address request_through_vpn: no_connection";
+pub(super) const NO_CONNECTION: &str = "check_address request_through_vpn: no_connection";
 
 impl Setup {
-    async fn finished(behavior: Behavior) -> Self {
+    pub(super) async fn finished(behavior: Behavior) -> Self {
         let setup = Self::new(behavior).await;
         setup.save(&file_with_address()).await;
         assert_eq!(setup.result().await, FINISHED);
@@ -31,7 +31,7 @@ impl Setup {
     }
 
     /// Waits until the checks have stopped the apps. All runs fail from then on.
-    async fn stopped(behavior: Behavior) -> Self {
+    pub(super) async fn stopped(behavior: Behavior) -> Self {
         let setup = Self::finished(behavior).await;
         setup.break_vpn();
         setup.wait_until_failed().await;
@@ -39,26 +39,26 @@ impl Setup {
     }
 
     /// Lets each request through the VPN fail at once.
-    fn break_vpn(&self) {
+    pub(super) fn break_vpn(&self) {
         self.system
             .change_tunnel_answer(Some(response(500, PROXY_ERROR)));
     }
 
-    fn repair_vpn(&self) {
+    pub(super) fn repair_vpn(&self) {
         self.system.change_tunnel_answer(Some(ok(VPN_ADDRESS)));
     }
 
-    async fn wait_until_failed(&self) {
+    pub(super) async fn wait_until_failed(&self) {
         // skips most of the 3 checks because `wait_for` reads the status every 5 ms
         sleep(Duration::from_secs(85)).await;
         super::wait_for(async || (self.status().await["status"] == "failed").then_some(())).await;
     }
 
-    async fn next_try_seconds(&self) -> Value {
+    pub(super) async fn next_try_seconds(&self) -> Value {
         self.status().await["next_try_seconds"].clone()
     }
 
-    fn count_calls(&self, call: &str) -> usize {
+    pub(super) fn count_calls(&self, call: &str) -> usize {
         let calls = self.system.calls();
         calls.iter().filter(|name| *name == call).count()
     }

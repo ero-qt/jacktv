@@ -260,6 +260,42 @@ mod vpn_gone_after_setup {
     }
 }
 
+mod killed_app {
+    use super::*;
+
+    fn show_invocation(unit: &str) -> String {
+        format!("systemctl show --property=InvocationID --value {unit}")
+    }
+
+    #[test]
+    fn runs_again() {
+        let environment = Environment::boot_with_program(&IMAGE);
+        let program = environment.start_program();
+        program.save_vpn_file(&environment.vpn_server.client_config());
+        assert_eq!(wait_for_result(&program)["status"], "finished");
+        let vpn_process = environment.main_process("jacktv-vpn");
+
+        for container in ["jacktv-jackett", "jacktv-jackui"] {
+            // compares the ID of the run because the unit can be off for less than a second
+            let invocation = environment.run_ok(&show_invocation(container));
+            let process = environment.main_process(container);
+            environment.run_ok(&format!("kill -KILL {process}"));
+
+            wait_until("the app runs again", Duration::from_secs(120), || {
+                environment.run_ok(&show_invocation(container)) != invocation
+                    && environment.unit_state(container) == "active"
+            });
+            assert_eq!(read_status(&program)["status"], "finished");
+        }
+
+        environment.run_ok(&format!(
+            "curl -fsS --retry 60 --retry-delay 1 --retry-all-errors {JACKUI_URL}/healthz"
+        ));
+        assert_eq!(environment.main_process("jacktv-vpn"), vpn_process);
+        assert_eq!(environment.leaked_packets(), 0);
+    }
+}
+
 mod vpn_never_healthy {
     use super::*;
 
