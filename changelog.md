@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/2.0.0/),
 
 ## [Unreleased]
 
+### Changed
+
+- Made the time of a running step on the setup page count up without skipping tenths of a second.
+
 ### Fixed
 
 - Fixed the name of the WireGuard file on the setup page, which changed to `wg0.conf` after a new login or a reload.

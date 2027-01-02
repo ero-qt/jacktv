@@ -2,7 +2,13 @@
   import type { Snippet } from 'svelte';
 
   import Noise from './Noise.svelte';
-  import { hasFailed, stepDetail, stepTitle, type VpnStatus } from './vpn';
+  import {
+    hasFailed,
+    stepDetail,
+    stepTitle,
+    type VpnStatus,
+    type VpnStep,
+  } from './vpn';
 
   interface Props {
     status: VpnStatus;
@@ -18,6 +24,45 @@
     done: 'opacity-0 transition-opacity duration-noise motion-reduce:transition-none',
     failed: 'opacity-0',
   };
+
+  let runningMilliseconds = $state(0);
+  let runningStep: VpnStep | undefined;
+  let startedAt = 0;
+
+  // runs before the page changes because a new step would otherwise show the time of the last one
+  $effect.pre(() => {
+    const step = status.steps.find(({ state }) => state === 'running');
+    const previousStep = runningStep;
+    runningStep = step;
+    if (!step) {
+      return;
+    }
+
+    // starts again after a smaller time than in the previous answer because only a new run sends one
+    const sameStep =
+      step.name === previousStep?.name &&
+      step.milliseconds >= previousStep.milliseconds;
+
+    const answerStart = performance.now() - step.milliseconds;
+    // keeps the earlier start because the time would otherwise go back after a late answer
+    startedAt = sameStep ? Math.min(startedAt, answerStart) : answerStart;
+
+    let frame: number;
+    count();
+
+    function count() {
+      runningMilliseconds = performance.now() - startedAt;
+      frame = requestAnimationFrame(count);
+    }
+
+    return () => cancelAnimationFrame(frame);
+  });
+
+  function secondsText({ state, milliseconds }: VpnStep): string {
+    const shown = state === 'running' ? runningMilliseconds : milliseconds;
+
+    return `${(shown / 1000).toFixed(1)} s`;
+  }
 </script>
 
 <ol
@@ -40,7 +85,7 @@
           </span>
           {#if step.state !== 'waiting' && !hasFailed(status, step)}
             <time class="text-note leading-none text-soft tabular-nums">
-              {(step.milliseconds / 1000).toFixed(1)} s
+              {secondsText(step)}
             </time>
           {/if}
         </div>

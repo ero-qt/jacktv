@@ -544,6 +544,63 @@ describe('test running', () => {
     expect(fetch.mock.lastCall).toEqual(['/api/vpn/status', { method: 'GET' }]);
   });
 
+  test('step running: counts between answers', async () => {
+    showForm(starting);
+    fetch.mockReturnValue(new Promise(() => {}));
+    await vi.advanceTimersByTimeAsync(50);
+
+    for (const text of ['0.1 s', '0.2 s', '0.3 s', '0.4 s']) {
+      await vi.advanceTimersByTimeAsync(100);
+
+      expect(screen.getByText(text)).toBeTruthy();
+    }
+  });
+
+  test('answer behind shown time: does not go back', async () => {
+    showForm(runningStatus('start_gluetun', 'start_unit', 1000));
+    const { promise, resolve } = Promise.withResolvers<Response>();
+    fetch.mockReturnValueOnce(promise);
+    await vi.advanceTimersByTimeAsync(700);
+    expect(screen.getByText('1.7 s')).toBeTruthy();
+
+    fetch.mockReturnValue(new Promise(() => {}));
+    const lateAnswer = runningStatus('start_gluetun', 'start_unit', 1250);
+    resolve(new Response(JSON.stringify(lateAnswer)));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(screen.getByText('1.7 s')).toBeTruthy();
+
+    await vi.advanceTimersByTimeAsync(100);
+    expect(screen.getByText('1.8 s')).toBeTruthy();
+  });
+
+  test.each([
+    ['next step', runningStatus('check_address', 'request_through_vpn', 120)],
+    ['new run', runningStatus('start_gluetun', 'start_unit', 120)],
+  ])('%s: counts from its own time', async (_, status) => {
+    showForm(runningStatus('start_gluetun', 'start_unit', 5000));
+    await nextAnswer(200, status);
+    expect(screen.getByText('0.1 s')).toBeTruthy();
+
+    fetch.mockReturnValue(new Promise(() => {}));
+    await vi.advanceTimersByTimeAsync(150);
+    expect(screen.getByText('0.3 s')).toBeTruthy();
+  });
+
+  test('step done: shows time of the server', async () => {
+    showForm(runningStatus('start_gluetun', 'start_unit', 5000));
+    await nextAnswer(200, runningStatus('check_address', null));
+
+    expect(rows()[0]).toBe('Start Gluetun 1.2 s connected to nl1.example.com');
+  });
+
+  test('finished: stops counting', async () => {
+    showForm(runningStatus('start_jackui', 'request_health'));
+    await nextAnswer(200, finishedStatus);
+
+    // only the next poll is left
+    expect(vi.getTimerCount()).toBe(1);
+  });
+
   test('announces steps without their time', async () => {
     showForm(starting);
     const announcement = screen.getByRole('status');
@@ -774,9 +831,10 @@ describe('test running', () => {
     });
   });
 
-  test('form gone: stops polling', async () => {
+  test('form gone: stops polling and counting', async () => {
     const { unmount } = showForm(starting);
     unmount();
+    expect(vi.getTimerCount()).toBe(0);
     await vi.advanceTimersByTimeAsync(5000);
 
     expect(fetch).not.toHaveBeenCalled();
