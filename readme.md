@@ -110,6 +110,10 @@ less install.sh
 sudo sh install.sh
 ```
 
+### Install a pre-release
+
+The install command uses the latest normal release. For a [pre-release](https://github.com/ero-qt/jacktv/releases), use its own URL `https://github.com/ero-qt/jacktv/releases/download/<version>/install.sh`. The normal install command can replace a pre-release with an older version.
+
 ### Update
 
 Run the [install command](#install) again. It replaces `jacktv` if there is a newer release, keeps your settings, pulls new images and replaces changed units:

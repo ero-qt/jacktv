@@ -89,6 +89,21 @@ fn assert_rejected(output: &Output, error: &str) {
     assert_eq!(str::from_utf8(&output.stderr).unwrap(), error);
 }
 
+/// Creates a release with a fake `gh` and returns the arguments of `gh`.
+fn create_release(tag: &str) -> String {
+    let commands = create_command("gh", "echo \"$*\"");
+
+    let output = Command::new("sh")
+        .args(["scripts/create-release.sh", tag, "release"])
+        .current_dir(repo_path(""))
+        .env("PATH", path_with(&commands))
+        .output()
+        .expect("sh should start");
+    assert!(output.status.success(), "{output:?}");
+
+    String::from_utf8(output.stdout).unwrap()
+}
+
 mod tag {
     use super::*;
 
@@ -232,6 +247,32 @@ mod missing_program {
 
         assert!(!output.status.success());
         assert_eq!(str::from_utf8(&output.stdout).unwrap(), "");
+    }
+}
+
+mod normal_tag {
+    use super::*;
+
+    #[test]
+    fn creates_normal_release() {
+        assert_eq!(
+            create_release("1.2.3"),
+            "release create 1.2.3 --draft --verify-tag --generate-notes --prerelease=false \
+             release/install.sh release/jacktv-x86_64 release/jacktv-aarch64\n"
+        );
+    }
+}
+
+mod pre_release_tag {
+    use super::*;
+
+    #[test]
+    fn creates_pre_release() {
+        assert_eq!(
+            create_release("1.2.3-beta.1"),
+            "release create 1.2.3-beta.1 --draft --verify-tag --generate-notes --prerelease=true \
+             release/install.sh release/jacktv-x86_64 release/jacktv-aarch64\n"
+        );
     }
 }
 
