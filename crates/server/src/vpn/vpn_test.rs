@@ -17,6 +17,7 @@ use crate::{
     cause::{Cause, FileOperation},
     http::{RequestError, repeat_until_answer, wait_for_answer},
     private_file,
+    public_ip::is_public,
     setup::Worker,
 };
 
@@ -171,17 +172,7 @@ impl<S: System> Worker<S> {
 }
 
 pub(super) fn check_address(address: Ipv4Addr, public_ip: Ipv4Addr) -> Result<(), Failure> {
-    // private range of internet providers and VPNs like Tailscale (RFC 6598)
-    let is_shared = matches!(address.octets(), [100, 64..=127, ..]);
-
-    if address == public_ip
-        || address.is_private()
-        || is_shared
-        || address.is_loopback()
-        || address.is_link_local()
-        || address.is_unspecified()
-        || address.is_broadcast()
-    {
+    if address == public_ip || !is_public(address) {
         Err(Failure::AddressNotHidden)
     } else {
         Ok(())

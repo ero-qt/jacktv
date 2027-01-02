@@ -28,7 +28,7 @@ pub(crate) struct VpnStatus {
     /// Address that websites see through the VPN.
     pub(crate) vpn_address: Option<Ipv4Addr>,
     pub(crate) steps: [Step; 5],
-    /// Start times of the units in this run. The names don't have the suffix `.service`.
+    /// Time of each unit's last start in this run. The names don't have the suffix `.service`.
     #[serde(skip)]
     pub(crate) unit_starts: Vec<(&'static str, SystemTime)>,
     #[serde(skip)]
@@ -202,8 +202,12 @@ impl VpnStatus {
         }
     }
 
+    /// Shows the action in the current step. Ignores it in a finished run because the steps stay
+    /// `done` while an app starts again.
     pub(crate) fn set_action(&mut self, action: Action) {
-        self.steps[self.current].action = Some(action);
+        if !matches!(self.state, RunState::Finished) {
+            self.steps[self.current].action = Some(action);
+        }
     }
 
     /// Ends the current step and starts the next step. The run is finished after the last step.
@@ -228,17 +232,18 @@ impl VpnStatus {
         self.steps[self.current].state = StepState::Failed;
     }
 
-    /// Returns a finished run to the step `check_address`, which counts its time from `check_start`.
-    pub(crate) fn return_to_address_check(&mut self, check_start: Instant) {
+    /// Returns a finished run to an action of an earlier step, which counts its time from `start`.
+    pub(crate) fn return_to(&mut self, step: StepName, action: Action, start: Instant) {
         self.state = RunState::Running;
-        self.current = 1;
-        self.current_start = check_start;
+        // `steps` has the same order as `StepName`
+        self.current = step as usize;
+        self.current_start = start;
 
         for step in &mut self.steps[self.current..] {
             *step = Step::waiting(step.name);
         }
         self.steps[self.current].state = StepState::Running;
-        self.set_action(Action::RequestThroughVpn);
+        self.set_action(action);
     }
 
     pub(crate) fn fail(&mut self, failure: Failure, report: String, next_try: Option<Instant>) {

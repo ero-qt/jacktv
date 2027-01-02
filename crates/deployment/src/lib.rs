@@ -3,6 +3,7 @@ mod environment;
 mod leak_counter;
 mod program;
 mod public_page;
+mod release;
 mod vpn_server;
 
 use std::{
@@ -18,8 +19,9 @@ use testcontainers::{Container, GenericImage, core::ExecCommand};
 
 pub use apps::{JACKUI_URL, TunnelStatus};
 pub use environment::Environment;
-pub use program::{ADMIN_NAME, ADMIN_PASSWORD, PROGRAM_SOCKET, PROGRAM_URL, Program};
-pub use public_page::PUBLIC_ADDRESS;
+pub use program::{ADMIN_NAME, ADMIN_PASSWORD, FAKE_CURL, PROGRAM_SOCKET, PROGRAM_URL, Program};
+pub use public_page::{DOMAIN, PUBLIC_ADDRESS};
+pub use release::{INSTALL_SCRIPT, release_file};
 pub use vpn_server::{CLIENT_TUNNEL_ADDRESS, ECHO_PORT, EXIT_ADDRESS, WIREGUARD_PORT};
 
 const NETWORK: &str = "jacktv-test";
@@ -62,6 +64,15 @@ pub fn read_unit_values(unit: &str, key: &str) -> Vec<String> {
         .lines()
         .filter_map(|line| line.strip_prefix(key))
         .map(str::to_owned)
+        .collect()
+}
+
+/// Returns the images of all units in `deploy/`.
+pub fn list_images() -> Vec<String> {
+    fs::read_dir(repo_path("deploy"))
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .flat_map(|unit| read_unit_values(&unit, "Image="))
         .collect()
 }
 

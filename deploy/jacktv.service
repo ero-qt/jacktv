@@ -3,6 +3,8 @@
 After=jacktv-caddy.service
 
 [Service]
+# leaves room for logins because each password hash needs 64 MiB
+MemoryMax=256M
 User=jacktv
 EnvironmentFile=/etc/jacktv/env
 ExecStart=/usr/local/bin/jacktv

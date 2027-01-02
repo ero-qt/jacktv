@@ -131,4 +131,4 @@ jobs:
           sudo chmod 755 /run/podman
           sudo chmod 666 /run/podman/podman.sock
       - name: run the tests
-        run: cargo test --locked --package deployment --test ${{ matrix.system.test }}
+        run: cargo test --locked --package deployment --test release --test ${{ matrix.system.test }}

@@ -10,21 +10,26 @@ use serde::{Serialize, de::DeserializeOwned};
 /// Reads a JSON file. A missing file has the default value.
 pub(crate) fn read<T: DeserializeOwned + Default>(path: &Path) -> io::Result<T> {
     match fs::read(path) {
-        Ok(json) => serde_json::from_slice(&json).map_err(|error| {
-            // leaves out the error's text because it can repeat content of the file
-            io::Error::other(format!(
-                "'{}' is broken at line {}, column {}",
-                path.display(),
-                error.line(),
-                error.column()
-            ))
-        }),
+        Ok(json) => parse(path, &json),
         // returns the error for a symlink to a missing file because that is a broken setup
         Err(error) if error.kind() == io::ErrorKind::NotFound && !path.is_symlink() => {
             Ok(T::default())
         }
         Err(error) => Err(error),
     }
+}
+
+/// Parses the content of a JSON file. `path` only goes into the error.
+pub(crate) fn parse<T: DeserializeOwned>(path: &Path, json: &[u8]) -> io::Result<T> {
+    serde_json::from_slice(json).map_err(|error| {
+        // leaves out the error's text because it can repeat content of the file
+        io::Error::other(format!(
+            "'{}' is broken at line {}, column {}",
+            path.display(),
+            error.line(),
+            error.column()
+        ))
+    })
 }
 
 /// Replaces a JSON file like `save_bytes`.

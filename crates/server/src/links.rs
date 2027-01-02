@@ -1,4 +1,8 @@
-use std::path::{Path, PathBuf};
+use std::{
+    fs,
+    io::{self, ErrorKind},
+    path::{Path, PathBuf},
+};
 
 use crate::hex::sha256_hex;
 
@@ -17,5 +21,14 @@ impl LinkFile {
         let path = data_dir.join(LINKS_DIR).join(&code_hash);
 
         Self { code_hash, path }
+    }
+
+    /// Checks whether the file exists. A folder with its name doesn't count.
+    pub(crate) fn exists(&self) -> io::Result<bool> {
+        match fs::metadata(&self.path) {
+            Ok(metadata) => Ok(metadata.is_file()),
+            Err(error) if error.kind() == ErrorKind::NotFound => Ok(false),
+            Err(error) => Err(error),
+        }
     }
 }

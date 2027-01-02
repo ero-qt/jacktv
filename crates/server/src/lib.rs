@@ -1,12 +1,15 @@
 mod accounts;
 mod apps;
 mod cause;
+mod domain;
 mod hex;
 mod http;
+mod install;
 mod links;
 mod login_tries;
 mod page;
 mod private_file;
+mod public_ip;
 mod report;
 mod sessions;
 mod setup;
@@ -37,9 +40,12 @@ use tokio::{task::spawn_blocking, time::sleep};
 
 pub use accounts::ACCOUNTS_FILE;
 use accounts::{Accounts, Profile};
+pub use domain::{Domain, DomainError, parse_domain};
+pub use install::{InstallError, install};
 pub use links::LINKS_DIR;
 use login_tries::{LoginTries, caller_address};
 use page::show_file;
+pub use public_ip::{PublicIpError, parse_public_ip};
 pub use sessions::SESSIONS_FILE;
 use sessions::{SESSION_LENGTH, Sessions};
 pub use setup::FINISHED_FILE;

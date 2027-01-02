@@ -52,8 +52,8 @@ struct State {
     finished_file: PathBuf,
 }
 
-/// Tests the VPN in the background, starts the apps after a passed test and stops them when the VPN
-/// stops working.
+/// Tests the VPN in the background, starts the apps after a passed test, starts an app again after
+/// it ends and stops the apps when the VPN stops working.
 pub(crate) struct Setup {
     state: Arc<Mutex<State>>,
     latest_run: watch::Sender<u64>,
@@ -168,7 +168,9 @@ fn create_finished_file(path: &Path) {
     }
 }
 
-/// Returns the time until the next run from the number of failed runs since the apps last ran.
+/// Returns the time until the next run from the number of earlier failures. A finished run doesn't
+/// set this number to 0 because an app that always crashes would otherwise repeat runs every 30
+/// seconds.
 fn wait_before_run(failed_runs: usize) -> Duration {
     WAITS[failed_runs.min(WAITS.len() - 1)]
 }
@@ -199,8 +201,8 @@ impl<S: System> Worker<S> {
         }
     }
 
-    /// Sets up the apps and stops them when the VPN stops working. Repeats this after a failure if a
-    /// run with the current WireGuard file has finished before.
+    /// Sets up the apps and stops them when the VPN or an app stops working. Repeats this after a
+    /// failure if a run with the current WireGuard file has finished before.
     async fn keep_running(&self, run: u64) {
         let mut failed_runs = 0;
 
@@ -209,11 +211,9 @@ impl<S: System> Worker<S> {
                 failure
             } else {
                 self.remember_finish(run);
-                failed_runs = 0;
-                let failure = self.watch_vpn(run).await;
-                self.stop_vpn(run).await;
-                failure
+                self.watch(run, &mut failed_runs).await
             };
+            self.stop_after(run, &failure).await;
 
             let status = lock(&self.state).status.clone();
             let Some(status) = status else { return };
@@ -230,27 +230,35 @@ impl<S: System> Worker<S> {
         }
     }
 
-    /// Tests the VPN and starts the apps. Stops what runs after a failure.
+    /// Tests the VPN and starts the apps.
     async fn set_up(&self, run: u64) -> Result<(), Failure> {
-        if let Err(failure) = self.test_vpn(run).await {
-            self.stop_vpn(run).await;
-            return Err(failure);
-        }
-
-        if let Err(failure) = self.start_apps(run).await {
-            self.update(run, VpnStatus::fail_step);
-            self.stop_apps().await;
-            return Err(failure);
-        }
-
-        Ok(())
+        self.test_vpn(run).await?;
+        self.start_apps(run).await
     }
 
-    /// Ends the current step as failed and stops the VPN and the apps.
-    async fn stop_vpn(&self, run: u64) {
+    /// Checks the VPN and the apps of a finished run until the VPN or an app stops working.
+    async fn watch(&self, run: u64, failed_runs: &mut usize) -> Failure {
+        let (sender, receiver) = watch::channel(false);
+
+        // runs both at once because a restart of an app can take longer than the time between 2
+        // checks of the VPN
+        select! {
+            biased;
+            failure = self.watch_vpn(run, sender) => {
+                *failed_runs = 0;
+                failure
+            }
+            Some(failure) = self.watch_apps(run, receiver, failed_runs) => failure,
+        }
+    }
+
+    /// Ends the current step as failed and stops the apps. Keeps the VPN on if only an app failed.
+    async fn stop_after(&self, run: u64, failure: &Failure) {
         self.update(run, VpnStatus::fail_step);
+
+        let is_app_failure = matches!(failure, Failure::AppNotStarted { .. });
         // the apps stop with the VPN's unit unless its stop fails
-        if self.stop_unit(VPN_UNIT).await.is_err() {
+        if is_app_failure || self.stop_unit(VPN_UNIT).await.is_err() {
             self.stop_apps().await;
         }
     }
@@ -268,12 +276,12 @@ impl<S: System> Worker<S> {
         self.update(run, |status| status.set_action(action));
     }
 
-    /// Remembers when a unit starts because the report leaves out older logs.
+    /// Remembers when a unit last started because the report leaves out older logs.
     pub(crate) fn note_start(&self, run: u64, unit: &'static str) {
         self.update(run, |status| {
-            status
-                .unit_starts
-                .push((short_name(unit), SystemTime::now()));
+            let unit = short_name(unit);
+            status.unit_starts.retain(|(name, _)| *name != unit);
+            status.unit_starts.push((unit, SystemTime::now()));
         });
     }
 

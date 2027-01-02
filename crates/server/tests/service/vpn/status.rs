@@ -1,3 +1,4 @@
+mod app_checks;
 mod apps;
 mod causes;
 mod control_server;

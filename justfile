@@ -29,4 +29,4 @@ test-setup-page:
 
 [private]
 test-units system: build
-    cargo test --locked --package deployment --test {{ system }}
+    cargo test --locked --package deployment --test release --test {{ system }}

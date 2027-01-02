@@ -138,7 +138,7 @@ impl Accounts {
         let is_used = accounts
             .iter()
             .any(|account| account.link_hash == link_file.code_hash);
-        if is_used || !link_file.path.try_exists()? {
+        if is_used || !link_file.exists()? {
             return Err(ApiError::InvalidLink);
         }
 
@@ -162,6 +162,13 @@ pub(crate) fn read_names(data_dir: &Path) -> io::Result<Vec<String>> {
     let accounts = read_accounts(data_dir)?;
 
     Ok(accounts.into_iter().map(|account| account.name).collect())
+}
+
+/// Checks whether the content of an accounts file has an account. `path` only goes into the error.
+pub(crate) fn has_accounts(path: &Path, json: &str) -> io::Result<bool> {
+    let accounts: Vec<Account> = private_file::parse(path, json.as_bytes())?;
+
+    Ok(!accounts.is_empty())
 }
 
 fn read_accounts(data_dir: &Path) -> io::Result<Vec<Account>> {

@@ -3,19 +3,19 @@ use std::{fs, sync::LazyLock, time::Duration};
 use testcontainers::{Container, GenericImage, ImageExt, runners::SyncRunner};
 
 use super::{
-    Environment, Output, Program, build_image,
-    program::{PROGRAM, PROGRAM_SOCKET},
-    repo_path, run_ok,
-    vpn_server::start_forwarded_for_server,
-    wait_until,
+    Environment, Output, Program, build_image, program::PROGRAM_SOCKET, read_unit_values,
+    repo_path, run_ok, vpn_server::start_forwarded_for_server, wait_until,
 };
 
 /// Public address of an environment, from a range for documentation (RFC 5737).
 pub const PUBLIC_ADDRESS: &str = "198.51.100.1";
+/// Domain that resolves to `PUBLIC_ADDRESS` after `Environment::add_domain_to_hosts`.
+pub const DOMAIN: &str = "watch.example.com";
 
 const PEBBLE_DIRECTORY: &str = "https://pebble:14000/dir";
 const PEBBLE_ROOT: &str = "/etc/jacktv-test/pebble.minica.pem";
 const ISSUING_ROOT: &str = "/etc/jacktv-test/issuing-root.pem";
+const CADDYFILE_WITH_PEBBLE: &str = "/etc/jacktv-test/Caddyfile";
 
 static PEBBLE_IMAGE: LazyLock<GenericImage> = LazyLock::new(|| build_image("pebble.Containerfile"));
 
@@ -36,11 +36,25 @@ impl Environment {
     pub fn start_public_page(&self) -> Program<'_> {
         let pebble = self.prepare_public_page(PUBLIC_ADDRESS);
 
+        self.start_page(PUBLIC_ADDRESS, pebble)
+    }
+
+    /// Does the same as `start_public_page` with the page on `DOMAIN`.
+    pub fn start_public_page_on_domain(&self) -> Program<'_> {
+        let pebble = self.prepare_public_page(PUBLIC_ADDRESS);
+        self.add_domain_to_hosts();
+        self.add_to_env_file(&format!("JACKTV_DOMAIN={DOMAIN}"));
+
+        self.start_page(DOMAIN, pebble)
+    }
+
+    fn start_page(&self, host: &str, pebble: Container<GenericImage>) -> Program<'_> {
         self.run_ok("systemctl enable --now jacktv && systemctl start jacktv-caddy");
         self.wait_for_program();
         self.wait_for_public_page();
 
-        let url = format!("https://{PUBLIC_ADDRESS}");
+        let url = format!("https://{host}");
+        self.wait_for_url(&url);
         let curl_options = format!("--cacert {ISSUING_ROOT}");
         let cookie = self.create_admin(&url, &curl_options);
 
@@ -62,13 +76,8 @@ impl Environment {
         self.add_pebble_to_caddy(&pebble);
         self.save_issuing_root();
 
-        // wraps the program in a script that runs it through `ld.so` because a build from NixOS has
-        // another loader path
         self.run_ok(&format!(
             "set -e
-             mv {PROGRAM} /usr/local/lib/jacktv
-             printf '#!/bin/sh\nexec /usr/bin/ld.so /usr/local/lib/jacktv\n' > {PROGRAM}
-             chmod 755 {PROGRAM}
              install -m 644 /etc/containers/systemd/jacktv.service /etc/systemd/system
              mkdir /etc/jacktv
              echo 'JACKTV_PUBLIC_IP={public_ip}' > /etc/jacktv/env
@@ -76,6 +85,86 @@ impl Environment {
         ));
 
         pebble
+    }
+
+    /// Starts Pebble and adds its certificate authority to the system's certificate store, so
+    /// `jacktv install` can get a certificate for `PUBLIC_ADDRESS`.
+    pub fn prepare_install(&self) -> Container<GenericImage> {
+        self.publish_address();
+        self.route_exit_address();
+        let pebble = self.start_pebble();
+        self.add_pebble_to_caddy(&pebble);
+        self.save_issuing_root();
+        self.run_ok(&format!(
+            "cp {ISSUING_ROOT} /usr/local/share/ca-certificates/pebble.crt
+             update-ca-certificates"
+        ));
+
+        pebble
+    }
+
+    /// Replaces the `Caddyfile` in Caddy's container and blocks the names of Let's Encrypt because
+    /// `jacktv install` writes the `Caddyfile` that uses the real Let's Encrypt.
+    pub(crate) fn keep_caddy_from_lets_encrypt(&self) {
+        let caddyfile = read_caddyfile_with_pebble();
+        let volumes: String = read_unit_values("jacktv-caddy.container", "Volume=")
+            .iter()
+            .map(|volume| volume.replace("./Caddyfile:", &format!("{CADDYFILE_WITH_PEBBLE}:")))
+            .map(|volume| format!("Volume={volume}\n"))
+            .collect();
+
+        // the empty `Volume=` removes the volumes of the unit
+        self.run_ok(&format!(
+            "set -e
+             for name in acme-v02 acme-staging-v02; do
+                 echo \"127.0.0.1 $name.api.letsencrypt.org\" >> /etc/hosts
+             done
+             cat > {CADDYFILE_WITH_PEBBLE} <<'EOF'\n{caddyfile}\nEOF
+             mkdir -p /etc/containers/systemd/jacktv-caddy.container.d
+             cat > /etc/containers/systemd/jacktv-caddy.container.d/caddyfile.conf <<'EOF'
+[Container]
+Volume=
+{volumes}EOF
+             systemctl daemon-reload"
+        ));
+
+        let unit = self.run_ok("systemctl cat jacktv-caddy");
+        let command = unit
+            .lines()
+            .find(|line| line.starts_with("ExecStart="))
+            .expect("Caddy's unit should have a command");
+        assert!(
+            command.contains(&format!("{CADDYFILE_WITH_PEBBLE}:"))
+                && command.matches("Caddyfile").count() == 2,
+            "Caddy would use the real Let's Encrypt: {command}"
+        );
+    }
+
+    /// Checks that Caddy only got its certificates from Pebble.
+    pub fn assert_caddy_only_used_pebble(&self) {
+        let log = self.run_ok("journalctl --no-pager --unit jacktv-caddy");
+
+        assert!(log.contains(PEBBLE_DIRECTORY), "{log}");
+        assert!(!log.contains("letsencrypt.org"), "{log}");
+        self.run_ok(
+            "for name in acme-v02 acme-staging-v02; do
+                 podman exec jacktv-caddy cat /etc/hosts \
+                     | grep -q \"^127.0.0.1.*$name.api.letsencrypt.org\" || exit 1
+             done",
+        );
+    }
+
+    /// Lets the environment and Pebble look up `DOMAIN`.
+    pub fn add_domain_to_hosts(&self) {
+        let add_domain = format!("echo '{PUBLIC_ADDRESS} {DOMAIN}' >> /etc/hosts");
+
+        self.run_ok(&add_domain);
+        // adds the domain for Pebble because its container shares `/etc/hosts` with the VPN server
+        run_ok(&self.vpn_server.container, &add_domain);
+    }
+
+    pub fn add_to_env_file(&self, line: &str) {
+        self.run_ok(&format!("echo '{line}' >> /etc/jacktv/env"));
     }
 
     // runs before `/etc/jacktv/env` exists because Caddy can't start without the file
@@ -142,15 +231,13 @@ impl Environment {
     }
 
     pub fn wait_for_public_page(&self) {
-        wait_until(
-            "the page answers over HTTPS",
-            Duration::from_secs(60),
-            || {
-                self.request_public(&format!("-f https://{PUBLIC_ADDRESS}/"))
-                    .status
-                    == 0
-            },
-        );
+        self.wait_for_url(&format!("https://{PUBLIC_ADDRESS}"));
+    }
+
+    fn wait_for_url(&self, url: &str) {
+        wait_until(&format!("{url} answers"), Duration::from_secs(60), || {
+            self.request_public(&format!("-f {url}")).status == 0
+        });
     }
 
     /// Runs `curl` and only trusts the certificate authority of the test.

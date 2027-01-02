@@ -1,5 +1,4 @@
 use std::{
-    fs,
     sync::{Mutex, PoisonError},
     thread,
     time::Duration,
@@ -12,8 +11,8 @@ use testcontainers::{
 };
 
 use super::{
-    NETWORK, Output, public_page::read_caddyfile_with_pebble, random_secret, read_address,
-    read_unit_values, repo_path, run, run_ok, vpn_server::VpnServer, wait_until,
+    NETWORK, Output, list_images, public_page::read_caddyfile_with_pebble, random_secret,
+    read_address, repo_path, run, run_ok, vpn_server::VpnServer, wait_until,
 };
 
 // only lets 1 environment pull at a time because all environments share the volume with the images
@@ -22,6 +21,9 @@ static PULL_LOCK: Mutex<()> = Mutex::new(());
 // only lets 1 environment create its container at a time because Podman can fail with
 // `volume already exists` when 2 containers create the volume with the images at once
 static CREATE_LOCK: Mutex<()> = Mutex::new(());
+
+/// Folder with `root-slice.conf`, which turns the memory controller off.
+const ROOT_SLICE_DIR: &str = "/etc/systemd/system/-.slice.d";
 
 /// A server that runs systemd and has jacktv's units installed.
 pub struct Environment {
@@ -168,6 +170,36 @@ impl Environment {
         self.run_ok("sleep infinity > /dev/null 2>&1 &");
     }
 
+    /// Runs a command while systemd can limit the memory of each unit that starts.
+    ///
+    /// Moves all processes out of the root cgroup because Linux only lets a cgroup without processes
+    /// turn on controllers for its children. `run` only works again after all controllers are off.
+    pub fn run_with_memory_limits(&self, command: &str) -> Output {
+        self.run(&format!(
+            "cd /sys/fs/cgroup && mkdir test && mkdir /run/unused || exit
+             move_processes() {{
+                 for process in $(cat $1/cgroup.procs); do
+                     echo $process > $2/cgroup.procs
+                 done 2> /dev/null
+             }}
+
+             move_processes . test
+             mv {ROOT_SLICE_DIR}/root-slice.conf /run/unused
+             systemctl daemon-reload
+             ({command})
+             status=$?
+
+             mv /run/unused/root-slice.conf {ROOT_SLICE_DIR}
+             systemctl daemon-reload
+             find . -name cgroup.subtree_control -printf '%d %p\n' | sort -rn \
+                 | while read -r _ file; do
+                 for controller in $(cat $file); do echo -$controller > $file; done
+             done
+             move_processes test .
+             exit $status"
+        ))
+    }
+
     fn print_logs(&self) -> Result<(), TestcontainersError> {
         let mut result = self.container.exec(ExecCommand::new([
             "sh",
@@ -183,13 +215,10 @@ impl Environment {
     fn pull_missing_images(&self) {
         let _lock = PULL_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
 
-        for entry in fs::read_dir(repo_path("deploy")).unwrap() {
-            let unit = entry.unwrap().file_name().into_string().unwrap();
-            for image in read_unit_values(&unit, "Image=") {
-                self.run_ok(&format!(
-                    "podman image exists {image} || podman --root /var/lib/shared-images pull --quiet {image}"
-                ));
-            }
+        for image in list_images() {
+            self.run_ok(&format!(
+                "podman image exists {image} || podman --root /var/lib/shared-images pull --quiet {image}"
+            ));
         }
     }
 }

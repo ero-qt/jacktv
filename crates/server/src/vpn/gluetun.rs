@@ -15,9 +15,9 @@ use crate::{
 };
 
 pub(crate) const ENV_FILE: &str = "vpn.env";
+pub(crate) const KEY_VARIABLE: &str = "HTTP_CONTROL_SERVER_AUTH_DEFAULT_ROLE";
 pub(super) const STATUS_PATH: &str = "/v1/vpn/status";
 pub(super) const WHOAMI_PATH: &str = "/whoami";
-const KEY_VARIABLE: &str = "HTTP_CONTROL_SERVER_AUTH_DEFAULT_ROLE";
 const STATUS_BODY_LIMIT: usize = 1024;
 /// Body of the proxy's response with status 500 when its own request fails.
 const PROXY_ERROR: &[u8] = b"server error\n";

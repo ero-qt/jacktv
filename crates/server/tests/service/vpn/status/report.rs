@@ -23,7 +23,7 @@ pub(super) async fn request_report(setup: &Setup, token: &str) -> Answer {
     send(setup.server.app.clone(), request).await
 }
 
-async fn read_report(setup: &Setup) -> String {
+pub(super) async fn read_report(setup: &Setup) -> String {
     let answer = request_report(setup, &setup.tokens.admin).await;
     assert_eq!(answer.status, StatusCode::OK);
     answer.body

@@ -26,7 +26,7 @@ pub trait System: Send + Sync + 'static {
     /// Starts the unit of an app. Fails if the VPN's unit is off.
     fn start_app(&self, unit: &'static str) -> impl Future<Output = io::Result<Output>> + Send;
 
-    /// Returns the output of `systemctl show` for a unit.
+    /// Returns the output of `systemctl show` for a unit. Fails if the command fails.
     fn show_unit(&self, unit: &'static str) -> impl Future<Output = io::Result<String>> + Send;
 
     fn find_addresses(&self, host: &str) -> impl Future<Output = io::Result<Vec<IpAddr>>> + Send;
@@ -51,6 +51,9 @@ impl System for LocalSystem {
 
     async fn show_unit(&self, unit: &'static str) -> io::Result<String> {
         let output = run_systemctl(&["show", unit]).await?;
+        if !output.status.success() {
+            return Err(io::Error::other(output.status.to_string()));
+        }
 
         Ok(String::from_utf8_lossy(&output.stdout).into_owned())
     }
@@ -93,5 +96,6 @@ async fn run_systemctl(arguments: &[&str]) -> io::Result<Output> {
 
 #[cfg(test)]
 mod tests {
+    mod show_unit;
     mod unit_state;
 }

@@ -5,7 +5,10 @@ use std::{
     os::unix::process::ExitStatusExt,
     path::{Path, PathBuf},
     process::{ExitStatus, Output},
-    sync::{Arc, Mutex, MutexGuard},
+    sync::{
+        Arc, Mutex, MutexGuard,
+        atomic::{AtomicBool, Ordering},
+    },
     time::Duration,
 };
 
@@ -126,6 +129,7 @@ pub(super) struct FakeSystem {
     tunnel_answer: Arc<Mutex<Option<Option<String>>>>,
     jackui_start: Arc<Mutex<Option<Instant>>>,
     failed_units: Arc<Mutex<HashSet<&'static str>>>,
+    hides_units: Arc<AtomicBool>,
     log_dir: Arc<Mutex<PathBuf>>,
 }
 
@@ -147,6 +151,7 @@ impl FakeSystem {
             tunnel_answer: Arc::default(),
             jackui_start: Arc::default(),
             failed_units: Arc::default(),
+            hides_units: Arc::default(),
             log_dir: Arc::default(),
         };
 
@@ -188,6 +193,17 @@ impl FakeSystem {
     /// Changes the proxy's responses while the tunnel runs. The proxy doesn't respond for `None`.
     pub(super) fn change_tunnel_answer(&self, answer: Option<String>) {
         *self.tunnel_answer.lock().unwrap() = Some(answer);
+    }
+
+    /// Lets a unit that runs exit with code 1.
+    pub(super) fn end_unit(&self, unit: &'static str) {
+        self.failed_units.lock().unwrap().insert(unit);
+        self.write_log(unit);
+    }
+
+    /// Sets whether `systemctl show` fails.
+    pub(super) fn hide_units(&self, hides_units: bool) {
+        self.hides_units.store(hides_units, Ordering::Relaxed);
     }
 
     /// All calls of the units, the control server, the proxy, JackUI and the lookup in their order.
@@ -350,6 +366,10 @@ impl System for FakeSystem {
     }
 
     async fn show_unit(&self, unit: &'static str) -> io::Result<String> {
+        if self.hides_units.load(Ordering::Relaxed) {
+            return Err(io::Error::other("exit status: 1"));
+        }
+
         let default = if self.failed_units.lock().unwrap().contains(unit) {
             "ActiveState=failed\nResult=exit-code\nExecMainCode=1\nExecMainStatus=1\n"
         } else {

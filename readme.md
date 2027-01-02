@@ -5,7 +5,8 @@ jacktv helps you set up your own streaming service on your own server. Its Podma
 - The apps only reach the internet and DNS servers through [Gluetun](https://github.com/qdm12/gluetun)'s tunnel.
 - The apps can't reach other services on the server.
 - Everything stops with the VPN container and stays off until you or `jacktv` start the units again.
-- `jacktv` stops the apps when the [VPN stops working](#vpn-checks) and starts them again after a passed test.
+- `jacktv` stops the apps when the [VPN stops working](#vpn-and-app-checks) and starts them again after a passed test.
+- `jacktv` starts an app again after it [crashes](#vpn-and-app-checks).
 
 ## Units
 
@@ -27,7 +28,7 @@ Caddy listens on all IPv4 addresses of the server:
 | Port | Service |
 |---|---|
 | TCP 80 | `/whoami` for the [VPN test](#vpn-test), redirect to HTTPS for all other addresses |
-| TCP 443 | setup page |
+| TCP 443 | setup page, or redirect to your [domain](#domain) for the IP address |
 | UDP 443 | setup page over HTTP/3 |
 
 TCP ports 80 and 443 have to be reachable from the internet. The other services only listen on `127.0.0.1`:
@@ -42,17 +43,128 @@ TCP ports 80 and 443 have to be reachable from the internet. The other services 
 
 ## Systems
 
-The units need Podman 5.4 or newer. They are tested on Debian 13 and Ubuntu 26.04 on x86-64. Install `polkitd` too, and `catatonit` if you install Podman with `--no-install-recommends`.
+The units need systemd and Podman 5.4 or newer. They are tested on Debian 13 and Ubuntu 26.04, on x86-64 and ARM64.
 
-## Configure
+| Server | RAM | CPU cores |
+|---|---|---|
+| smallest | 2 GB | 2 |
+| recommended | 4 GB | 4 |
+
+These sizes are estimates. JackUI needs most of the memory when it converts a video, especially in 4K.
+
+[`jacktv install`](#install) offers to install these packages with apt if they're missing:
+
+| Package | Used for |
+|---|---|
+| `podman` | containers |
+| `catatonit` | Podman's pods |
+| `nftables` | Podman's networks |
+| `polkitd` | permission for `jacktv` to start and stop the VPN and the apps |
+| `curl`, `ca-certificates` | check of the setup page's certificate |
+
+## Install
 
 ```sh
-sudo install -d -m 700 /var/lib/jacktv /var/lib/jacktv/wireguard
+curl -fsSL https://github.com/ero-qt/jacktv/releases/latest/download/install.sh | sudo sh
 ```
 
-Put these variables in the `.env` files in `/var/lib/jacktv`:
+The script downloads `jacktv`, checks its SHA-256 checksum and saves it as `/usr/local/bin/jacktv`. Then it runs `jacktv install`, which installs and starts the units and prints a one-time link to the [setup page](#setup-page):
 
-| File | Variable | Value |
+```text
+Open this link to create your account:
+
+https://watch.example.com/#<code>
+```
+
+1. `jacktv install` asks whether it should install missing [packages](#systems).
+2. It finds the server's [public address](#public-address) and asks for your [domain](#domain).
+3. It creates the user `jacktv` and the [settings](#settings).
+4. It pulls the images, sets the size of [JackUI's cache](#cache-and-memory) and writes the [units](#change-the-units).
+5. It starts `jacktv-caddy` and `jacktv` and lets them start at boot.
+6. It waits up to 2 minutes until the setup page answers with a valid [certificate](#certificate). If it doesn't, the command shows Caddy's reason and returns exit code 1.
+
+If you answer no or there is no terminal, it shows the command that installs the packages and returns exit code 1. Ctrl+C stops the download of the packages, but an installation that has started finishes first. If apt only has a Podman version older than 5.4, it doesn't install anything.
+
+The link only appears in a terminal. Another run creates a new link and the old one stops working. After you've created the account, the command shows the address of the setup page instead.
+
+### Options
+
+| Option | Value |
+|---|---|
+| `--domain` | [domain](#domain) for the setup page |
+| `--public-ip` | server's [public IPv4 address](#public-address) |
+
+Put the options after `sh -s --`:
+
+```sh
+curl -fsSL https://github.com/ero-qt/jacktv/releases/latest/download/install.sh | sudo sh -s -- --domain watch.example.com
+```
+
+You can also use them with `sudo jacktv install` when `jacktv` is already installed.
+
+### Read the script first
+
+```sh
+curl -fsSLO https://github.com/ero-qt/jacktv/releases/latest/download/install.sh
+less install.sh
+sudo sh install.sh
+```
+
+### Update
+
+Run the [install command](#install) again. It replaces `jacktv` if there is a newer release, keeps your settings, pulls new images and replaces changed units:
+
+| Changed | Restarts |
+|---|---|
+| `jacktv-caddy`, `Caddyfile`, address or domain | `jacktv-caddy` |
+| `jacktv`, its unit or the address | `jacktv`, and then the VPN and the apps because of the [VPN test](#vpn-test) |
+| units of the VPN or the apps, or `jackui.env` | `jacktv`, the VPN and the apps |
+
+After the setup page answers, it removes the old images of the replaced units, except images that a [drop-in](#change-the-units) or another container still uses.
+
+Everything else keeps running. `jacktv-caddy` also restarts if the setup page doesn't answer. If the command fails or you press Ctrl+C, run it again to finish. Only 1 `jacktv install` can run at a time.
+
+### Change the units
+
+| Folder | Files |
+|---|---|
+| `/etc/containers/systemd` | units of the containers, network and pod, `Caddyfile`, `jacktv-vpn-rules.txt` |
+| `/etc/systemd/system` | `jacktv.service` |
+| `/etc/polkit-1/rules.d` | `50-jacktv.rules`, lets the user `jacktv` start and stop `jacktv-vpn`, `jacktv-postgres`, `jacktv-jackett` and `jacktv-jackui` without root |
+| `/etc/tmpfiles.d` | `50-jacktv.conf`, creates the folders for the [log files](#log-files) and [`jacktv`'s socket](#ports) |
+
+`jacktv install` replaces changes in these files. Put your own settings in a drop-in, which it doesn't touch, like `/etc/containers/systemd/jacktv-jackui.container.d/timezone.conf`:
+
+```ini
+[Container]
+Environment=TZ=Europe/Berlin
+```
+
+```sh
+sudo systemctl daemon-reload
+sudo systemctl restart jacktv  # restarts the VPN and the apps too, use jacktv-caddy for Caddy's drop-ins
+```
+
+### Public address
+
+`jacktv install` saves the server's public IPv4 address as `JACKTV_PUBLIC_IP` and your [domain](#domain) as `JACKTV_DOMAIN` in `/etc/jacktv/env`. It keeps a saved address. If no address is saved, it uses the server's own address if it's public. It asks for the address in these cases:
+
+- no address is saved and the server only has a private address because it's behind NAT,
+- the server has a new public address and the saved address doesn't belong to the server.
+
+The public address is in your provider's control panel, or in your router at home.
+
+Use `--public-ip` to set or change the address without a question:
+
+```sh
+sudo jacktv install --public-ip 203.0.113.5
+```
+
+### Settings
+
+The folder `/var/lib/jacktv` has random passwords and keys and the size of JackUI's cache. Only root and `jacktv` can open it. Another run only adds what's missing.
+
+| File in `/var/lib/jacktv` | Variable | Value |
 |---|---|---|
 | `vpn.env` | `HTTP_CONTROL_SERVER_AUTH_DEFAULT_ROLE` | `{"auth":"apikey","apikey":"<key>"}` |
 | `postgres.env` | `POSTGRES_PASSWORD` | database password |
@@ -60,30 +172,87 @@ Put these variables in the `.env` files in `/var/lib/jacktv`:
 | `jackui.env` | `JACKUI_ADMIN_PASSWORD` | password for the `admin` user |
 | `jackui.env` | `JACKUI_JWT_SECRET` | at least 32 random characters |
 | `jackui.env` | `JACKETT_API_KEY` | same key as in [`jackett_api_key.txt`](#jacketts-api-key) |
+| `jackui.env` | `JACKUI_STREAM_MAX_GB` | size of [JackUI's cache](#cache-and-memory) in GB |
+
+You can add your own variables to the files. If the database password or Jackett's key is different in 2 files, `sudo jacktv install` copies the value from `jackui.env` to the other file. It keeps the old database password as a comment in `postgres.env` because a database that already exists still uses the password from its first start.
 
 > [!IMPORTANT]
 > Without `HTTP_CONTROL_SERVER_AUTH_DEFAULT_ROLE`, every program on the server can stop the VPN through port 8000.
 
-Save the WireGuard config of your VPN provider as `/var/lib/jacktv/wireguard/wg0.conf` or add it as an admin on the [setup page](#setup-page).
+Add the WireGuard config of your VPN provider as an admin on the [setup page](#setup-page) or save it as `wg0.conf`:
+
+```sh
+sudo install -o jacktv -g jacktv -m 600 wg0.conf /var/lib/jacktv/wireguard
+```
 
 Gluetun uses `gluetun.conf` instead of `wg0.conf` if both exist in the folder. `jacktv` writes `gluetun.conf` for each [VPN test](#vpn-test), so restart `jacktv` after you change `wg0.conf` yourself. `Endpoint` only has to be an IP address if you start the units without `jacktv` and `gluetun.conf` doesn't exist.
 
-Set `JACKTV_PUBLIC_IP` to your server's public IPv4 address:
+### Cache and memory
+
+JackUI keeps streamed videos in its cache. `jacktv install` limits the cache to half of the free disk space, but at least 10 GB and at most 50 GB. Space that the cache uses already counts as free. Change `JACKUI_STREAM_MAX_GB` in `/var/lib/jacktv/jackui.env` to use another size and restart `jacktv`:
 
 ```sh
-sudo install -d /etc/jacktv
-echo 'JACKTV_PUBLIC_IP=203.0.113.5' | sudo tee /etc/jacktv/env > /dev/null
+sudo systemctl restart jacktv  # restarts the VPN and the apps too
 ```
 
-Restart `jacktv` and `jacktv-caddy` after you change the address because they only read it when they start.
+- The size has to be a whole number from 1 on. JackUI doesn't limit the cache for any other value.
+- The cache can get larger than the limit because JackUI doesn't remove videos that are in use.
+- Finished downloads are in `/data/downloads` in the volume `jacktv-jackui` and don't count as part of the cache.
+- JackUI's second cache for files from slow network drives is off.
+
+These units have a memory limit:
+
+| Unit | `MemoryMax` |
+|---|---|
+| `jacktv-jackui` | `60%` of the server's RAM |
+| `jacktv-vpn`, `jacktv-jackett` | `512M` |
+| `jacktv-postgres`, `jacktv-caddy`, `jacktv` | `256M` |
+
+Use a [drop-in](#change-the-units) to change a limit, like `/etc/containers/systemd/jacktv-jackui.container.d/memory.conf`:
+
+```ini
+[Service]
+MemoryMax=70%
+```
+
+The folder for `jacktv`'s drop-ins is `/etc/systemd/system/jacktv.service.d`. A login needs 64 MiB for its password hash, so leave enough memory for it.
+
+### Domain
+
+The setup page opens at `https://203.0.113.5`, or at your domain if you have one. `jacktv install` asks for the domain in a terminal if no valid address is saved yet:
+
+```text
+Domain (optional): example.com
+Subdomain [watch]:
+Address: https://watch.example.com
+```
+
+Press Enter at `Domain` to use the IP address. Enter `@` at `Subdomain` to use `example.com` itself. Use `--domain` with the full name to set or change the domain without a question:
+
+```sh
+sudo jacktv install --domain watch.example.com
+```
+
+The domain has to resolve to the server's public address. If it doesn't, `jacktv install` shows the DNS record and waits for it before it changes anything:
+
+```text
+Add this DNS record:
+
+  Type   Name    Value
+  A      watch   203.0.113.5
+
+Waiting for watch.example.com to resolve to 203.0.113.5
+```
+
+- A new record can take a while to show up because DNS servers remember for some time that a name didn't exist. You can press Ctrl+C and run the command again later.
+- Remove AAAA records of the domain because Caddy only listens on IPv4.
+- Turn off your DNS provider's proxy for the domain, like Cloudflare's, because the domain resolves to the proxy's address otherwise.
+- Without a terminal, `jacktv install` doesn't wait. It returns exit code 1 if the domain doesn't resolve to the server.
+- Enter a name with non-ASCII characters in its `xn--` form.
+
+Remove the line with `JACKTV_DOMAIN` from `/etc/jacktv/env` and run `sudo jacktv install` to use the IP address again.
 
 ### Jackett's API key
-
-```sh
-key=$(od -An -v -N16 -tx1 /dev/urandom | tr -d ' \n')
-printf %s "$key" | sudo install -m 644 /dev/stdin /var/lib/jacktv/jackett_api_key.txt
-printf '\nJACKETT_API_KEY=%s\n' "$key" | sudo tee -a /var/lib/jacktv/jackui.env > /dev/null
-```
 
 - `jackett_api_key.txt` has to end without a line break because Jackett would use the line break as part of the key.
 - The file has mode 644 because Jackett reads it as another user. Other users on the server can't read it because `/var/lib/jacktv` has mode 700.
@@ -93,20 +262,6 @@ printf '\nJACKETT_API_KEY=%s\n' "$key" | sudo tee -a /var/lib/jacktv/jackui.env 
 sudo systemctl stop jacktv-vpn
 sudo podman volume rm jacktv-jackett
 ```
-
-## Install
-
-```sh
-sudo install -d /etc/containers/systemd
-sudo install -m 644 deploy/*.container deploy/jacktv.network deploy/jacktv.pod /etc/containers/systemd
-sudo install -m 644 deploy/jacktv-vpn-rules.txt deploy/Caddyfile /etc/containers/systemd
-sudo install -m 644 deploy/50-jacktv.rules /etc/polkit-1/rules.d
-sudo systemctl daemon-reload
-# pulls the images first because systemd gives each unit 90 seconds to start
-sed -n 's/^Image=//p' deploy/*.container | xargs -n 1 sudo podman pull
-```
-
-`50-jacktv.rules` lets the user `jacktv` start and stop `jacktv-vpn`, `jacktv-postgres`, `jacktv-jackett` and `jacktv-jackui` without root.
 
 ## Use
 
@@ -119,55 +274,19 @@ sudo systemctl start jacktv-jackett jacktv-jackui  # starts the VPN and the apps
 
 Only `jacktv` and `jacktv-caddy` start at boot. `jacktv` then tests the VPN and starts the apps. The setup page stays reachable while the VPN is off.
 
-`jacktv` also starts the VPN and the apps again after you stop them because its [VPN checks](#vpn-checks) fail then. Stop `jacktv` first if you want them to stay off.
+`jacktv` [checks the VPN and the apps](#vpn-and-app-checks) every 30 seconds and also starts them again after you stop them. Stop `jacktv` first if you want them to stay off:
+
+```sh
+sudo systemctl stop jacktv jacktv-vpn
+```
 
 ## Setup page
 
-You create an account on the setup page with a one-time link and log in there with its name and password. The first account is an admin and can add the VPN's WireGuard file there. You need [Rust](https://rust-lang.org), [Node.js](https://nodejs.org) 26 and [just](https://just.systems) to build `jacktv`.
-
-```sh
-just setup  # installs the web packages
-just build
-sudo install target/release/jacktv /usr/local/bin
-```
-
-Create the user `jacktv` and give it access to `/var/lib/jacktv`:
-
-```sh
-sudo useradd --system jacktv
-sudo chown -R jacktv: /var/lib/jacktv
-```
-
-Create the folder for the [log files](#log-files) and the folder for [`jacktv`'s socket](#ports). Caddy needs the folder for the socket before it starts:
-
-```sh
-sudo install -m 644 deploy/50-jacktv.conf /etc/tmpfiles.d
-sudo systemd-tmpfiles --create 50-jacktv.conf
-```
-
-Start Caddy before `jacktv` because the [VPN test](#vpn-test) needs `/whoami`:
-
-```sh
-sudo install -m 644 deploy/jacktv.service /etc/systemd/system
-sudo systemctl daemon-reload
-sudo systemctl start jacktv-caddy
-sudo systemctl enable --now jacktv
-```
-
-Create a link as the user `jacktv`:
-
-```sh
-sudo -u jacktv sh <<'EOF'
-code=$(od -An -v -N32 -tx1 /dev/urandom | tr -d ' \n')
-install -d -m 700 /var/lib/jacktv/links
-touch "/var/lib/jacktv/links/$(printf %s "$code" | sha256sum | cut -d ' ' -f 1)"
-echo "https://203.0.113.5/#$code"
-EOF
-```
+You create an account on the setup page with the one-time link from [`sudo jacktv install`](#install) and log in there with its name and password. The first account is an admin and can add the VPN's WireGuard file there.
 
 Anyone who has the link can create the account, so keep it secret until you've used it. Creating the account also logs you in.
 
-Open `https://203.0.113.5` without a code to log in again. Names are case-sensitive. A session ends when you log out or about 30 days after your last visit.
+Open `https://203.0.113.5` or your domain without a code to log in again. Names are case-sensitive. A session ends when you log out or about 30 days after your last visit.
 
 After 10 wrong logins from the same IP address within 15 minutes, `jacktv` blocks all logins from this address until the oldest of the 10 is 15 minutes old. People behind the same address share the limit. Restarting `jacktv` resets it.
 
@@ -199,9 +318,12 @@ The `POST` bodies are JSON. If a value in the body is missing or isn't text, the
 
 Caddy gets a certificate for `JACKTV_PUBLIC_IP` from [Let's Encrypt](https://letsencrypt.org). It's valid for about 6 days. Caddy [renews it automatically](https://caddyserver.com/docs/automatic-https). Let's Encrypt has to reach the server on port 80 or 443 each time.
 
-- `jacktv-caddy` doesn't start if `JACKTV_PUBLIC_IP` isn't an IPv4 address.
+Caddy also gets a certificate for the domain if `JACKTV_DOMAIN` is set. The IP address keeps its certificate, so `https://<JACKTV_PUBLIC_IP>` redirects to the domain without a browser warning.
+
+- `jacktv-caddy` doesn't start if `JACKTV_PUBLIC_IP` isn't an IPv4 address or `JACKTV_DOMAIN` isn't a domain in lowercase.
 - `jacktv-caddy` tries to start again every 5 seconds after an error, for example while another program uses port 80.
-- Browsers can't open the setup page if `JACKTV_PUBLIC_IP` is another server's address because Caddy doesn't get a certificate then.
+- `jacktv install` returns an error if another program uses port 443 and answers instead of `jacktv`.
+- Browsers can't open the setup page if `JACKTV_PUBLIC_IP` is another server's address or `JACKTV_DOMAIN` resolves to one because Caddy doesn't get a certificate then.
 - The certificates are in the volume `jacktv-caddy`.
 
 ```sh
@@ -231,7 +353,7 @@ The setup page shows the current action, the result and the time of each step.
 | `status` | `running`, `finished` or `failed`, a failed run is `running` until `jacktv-vpn` or the apps have stopped |
 | `reason` | why the run failed, only for `failed` |
 | `cause` | what went wrong, only for the reasons `no_connection`, `internal` and `app_not_started` |
-| `next_try_seconds` | seconds until `jacktv` [runs all steps again](#vpn-checks), rounded up, or `null` if it doesn't, only for `failed` |
+| `next_try_seconds` | seconds until `jacktv` [runs all steps again](#vpn-and-app-checks), rounded up, or `null` if it doesn't, only for `failed` |
 | `finished_before` | whether a run with the current WireGuard file has finished before |
 | `server` | name or address of the VPN server |
 | `public_ip` | `JACKTV_PUBLIC_IP` |
@@ -257,7 +379,7 @@ The setup page shows the current action, the result and the time of each step.
 | `server_not_found` | `jacktv` didn't find an IPv4 address for the name in `server` |
 | `no_public_ip` | `JACKTV_PUBLIC_IP` isn't an IPv4 address |
 | `internal` | `jacktv` couldn't read or write its files or find the API key in `vpn.env` |
-| `app_not_started` | an app didn't start |
+| `app_not_started` | an app didn't start or [ended too often](#vpn-and-app-checks) |
 
 `cause` has a `type` and these values:
 
@@ -282,14 +404,23 @@ The setup page shows the current action, the result and the time of each step.
 
 `seconds` is the time that `jacktv` or systemd waited. It's `null` for a request that `jacktv` doesn't repeat and for a unit without a time limit in systemd.
 
-### VPN checks
+### VPN and app checks
 
 After all steps have finished, `jacktv` requests `/whoami` through the VPN every 30 seconds. It stops `jacktv-vpn` and the apps in these cases:
 
 - 3 requests in a row don't return an IPv4 address within 10 seconds each.
 - 1 request returns `JACKTV_PUBLIC_IP` or an address that isn't public.
 
-The status is then `failed` at the step `check_address`. `jacktv` runs all steps again after 30 seconds, 1 minute, 2 minutes and then every 5 minutes until they finish. The setup page shows `Apps stopped` and the time until the next try. A new WireGuard file or `Try again` starts a run at once.
+The status is then `failed` at the step `check_address`.
+
+After each request that returns the VPN's address, `jacktv` also looks at the units of Jackett, Postgres and JackUI. It starts an app again if its unit is off. The status stays `finished` and the VPN stays on. `jacktv` stops the apps but not `jacktv-vpn` in these cases:
+
+- An app is off again after 3 restarts within 10 minutes. Restarts of all apps count together.
+- A restart fails, for example because JackUI doesn't return status 200 within 120 seconds.
+
+The status is then `failed` at the step `start_jackett` for Jackett or `start_jackui` for Postgres and JackUI.
+
+After any of these failures, `jacktv` runs all steps again after 30 seconds, 1 minute, 2 minutes and then every 5 minutes until they finish. The setup page shows `Apps stopped` and the time until the next try. A new WireGuard file or `Try again` starts a run at once. If an app fails soon after a run has finished, the wait gets longer as if that run had failed too. The wait starts at 30 seconds again once the apps have run for 10 minutes without a restart or if the VPN stops working after a finished run.
 
 `jacktv` also repeats a run that fails after a restart if `setup_finished` exists. It doesn't repeat a failed run with a new WireGuard file.
 
@@ -306,7 +437,7 @@ The status is then `failed` at the step `check_address`. `jacktv` runs all steps
 
 | Value | Replacement |
 |---|---|
-| values in `vpn.env`, `postgres.env` and `jackui.env` | name of the variable, like `<POSTGRES_PASSWORD>` |
+| values in `vpn.env`, `postgres.env` and `jackui.env` except `JACKUI_STREAM_MAX_GB` | name of the variable, like `<POSTGRES_PASSWORD>` |
 | key in `jackett_api_key.txt` | `<JACKETT_API_KEY>` |
 | keys in the WireGuard file | `<PrivateKey>`, `<PresharedKey>` or `<PublicKey>` |
 | name and address of the VPN server | `<VPN server>` |
@@ -333,12 +464,23 @@ Each unit writes its last 100 log lines to `/run/jacktv` when it stops, so `jack
 
 The report only uses a file from the failed run.
 
+## Build
+
+You need [Rust](https://rust-lang.org), [Node.js](https://nodejs.org) 26 and [just](https://just.systems) to build `jacktv`.
+
+```sh
+just setup  # installs the web packages
+just build
+sudo install target/release/jacktv /usr/local/bin
+sudo jacktv install
+```
+
 ## Checks
 
 ```sh
 just check           # checks the formatting, lints and types
 just test            # tests the setup page
-just test debian_13  # builds jacktv and tests it with the units in containers, also works with ubuntu_26_04
+just test debian_13  # builds jacktv, tests the release scripts and the units in containers, also works with ubuntu_26_04
 ```
 
 The container tests need the `podman` command, the `wireguard` kernel module and Podman's socket in `DOCKER_HOST`, like `unix:///run/user/1000/podman/podman.sock`. The tests get their certificates from [Pebble](https://github.com/letsencrypt/pebble) instead of Let's Encrypt. They run one at a time. Set `RUST_TEST_THREADS=4` to run 4 at once, each one needs about 1.2 GB of memory.
