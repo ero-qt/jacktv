@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/2.0.0/),
 
 ## [Unreleased]
 
+## [1.0.0-preview.1] - 2027-01-02
+
 ### Added
 
 - Added Podman Quadlet units that run JackUI, Jackett and Postgres behind a WireGuard VPN.
