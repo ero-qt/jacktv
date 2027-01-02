@@ -80,6 +80,11 @@ jobs:
         run: npm run build
       - name: test the service
         run: cargo test --locked --release --package server
+      - name: test the license notices
+        env:
+          # any text works because the test compares it with the output of the program
+          JACKTV_LICENSE_NOTICES: ${{ github.workspace }}/license.md
+        run: cargo test --locked --release --package server --test command_line -- --ignored
 
   test:
     name: test ${{ matrix.system.name }} on ${{ matrix.machine.arch }}

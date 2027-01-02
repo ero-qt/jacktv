@@ -4,7 +4,7 @@
   "explorer.fileNesting.patterns": {
     "*.svelte": "${capture}.test.ts",
     ".gitignore": ".gitattributes",
-    "Cargo.toml": ".editorconfig, Cargo.lock, rust-toolchain.toml, rustfmt.toml",
+    "Cargo.toml": ".editorconfig, about.toml, build.rs, Cargo.lock, rust-toolchain.toml, rustfmt.toml",
     "jacktv-caddy.container": "Caddyfile",
     "package.json": ".node-version, .npmrc, .prettierignore, .prettierrc, package-lock.json, tsconfig.json, vite.config.ts",
     "pebble.Containerfile": "pebble-config.json",

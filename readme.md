@@ -475,6 +475,8 @@ sudo install target/release/jacktv /usr/local/bin
 sudo jacktv install
 ```
 
+`just build-release` also adds the texts for `jacktv licenses`. It needs [cargo-about](https://github.com/EmbarkStudios/cargo-about).
+
 ## Checks
 
 ```sh
@@ -487,4 +489,4 @@ The container tests need the `podman` command, the `wireguard` kernel module and
 
 ## License
 
-[0BSD](license.md)
+[0BSD](license.md). `jacktv licenses` prints the licenses of the packages in `jacktv`.

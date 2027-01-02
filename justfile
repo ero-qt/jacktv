@@ -11,6 +11,14 @@ build:
     npm --prefix web run build
     cargo build --release --package server
 
+# build the page and the program with the license notices like a release, needs cargo-about
+build-release:
+    npm --prefix web run build
+    cargo fetch --locked
+    mkdir -p target
+    node scripts/write-license-notices.mjs target/license-notices.txt
+    JACKTV_LICENSE_NOTICES='{{ justfile_directory() }}/target/license-notices.txt' cargo build --locked --release --package server
+
 # check the formatting, lints and types
 check:
     cargo fmt --check

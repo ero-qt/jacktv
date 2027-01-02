@@ -13,7 +13,7 @@ trim_trailing_whitespace = true
 max_line_length = 100
 
 # Web and data files
-[*.{css,html,json,svelte,toml,ts,yml}]
+[*.{css,html,json,mjs,svelte,toml,ts,yml}]
 indent_size = 2
 tab_width   = 2
 
