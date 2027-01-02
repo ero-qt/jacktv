@@ -10,6 +10,7 @@ export class RequestFailure extends Error {
 export interface RequestContent {
   type: string;
   body: BodyInit;
+  query?: string;
 }
 
 export async function send(
@@ -19,13 +20,16 @@ export async function send(
   const [method, address] = request.split(' ');
 
   try {
-    return await fetch(address, {
-      method,
-      ...(content && {
-        headers: { 'Content-Type': content.type },
-        body: content.body,
-      }),
-    });
+    return await fetch(
+      content?.query ? `${address}?${content.query}` : address,
+      {
+        method,
+        ...(content && {
+          headers: { 'Content-Type': content.type },
+          body: content.body,
+        }),
+      },
+    );
   } catch {
     throw new RequestFailure('Server unreachable', `${request} got no answer`);
   }

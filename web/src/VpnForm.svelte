@@ -38,7 +38,7 @@
     // counts down the seconds until the next run
     failed: 1000,
   };
-  // name of the saved file on the server
+  // name of the file on the server, for a file without a known name
   const savedName = 'wg0.conf';
 
   let input = $state<HTMLInputElement>();
@@ -130,7 +130,7 @@
 
     let result: SaveResult;
     try {
-      result = await saveVpnFile(content);
+      result = await saveVpnFile(files[0].name, content);
     } catch (failure) {
       if (!destroyed) {
         onfailed(failure as RequestFailure);
@@ -281,7 +281,7 @@
     <p class="min-w-0 flex-1 truncate tabular-nums">
       {repeatsByItself(status)
         ? nextTryText(status.next_try_seconds)
-        : (file?.name ?? savedName)}
+        : (status.file_name ?? savedName)}
     </p>
     {#if offersNewFile || choosing}
       <!-- has padding because the text alone is too small to touch -->

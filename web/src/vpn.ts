@@ -149,6 +149,8 @@ export interface VpnStatus {
   status: (typeof runStates)[number];
   /** Whether a run with the current WireGuard file has finished before. */
   finished_before: boolean;
+  /** Name of the uploaded WireGuard file, `null` for a file without a known name. */
+  file_name: string | null;
   /** Only for a failed run. */
   reason?: keyof typeof failureTexts;
   cause?: Cause;
@@ -236,9 +238,17 @@ export function countSuccesses({ steps }: VpnStatus): number {
   return 1 + steps.filter(({ state }) => state === 'done').length;
 }
 
-export async function saveVpnFile(content: ArrayBuffer): Promise<SaveResult> {
+export async function saveVpnFile(
+  name: string,
+  content: ArrayBuffer,
+): Promise<SaveResult> {
   const request = 'PUT /api/vpn/file';
-  const response = await send(request, { type: 'text/plain', body: content });
+  const response = await send(request, {
+    type: 'text/plain',
+    body: content,
+    // isn't part of `request` because failures show `request`
+    query: `name=${encodeURIComponent(name.toWellFormed())}`,
+  });
 
   switch (response.status) {
     case 204:
@@ -337,12 +347,20 @@ function hasCause(reason: string, cause: any): boolean {
 }
 
 function isVpnStatus(answer: any): answer is VpnStatus {
-  const { status, finished_before, reason, cause, next_try_seconds, steps } =
-    answer ?? {};
+  const {
+    status,
+    finished_before,
+    file_name,
+    reason,
+    cause,
+    next_try_seconds,
+    steps,
+  } = answer ?? {};
 
   return (
     runStates.includes(status) &&
     typeof finished_before === 'boolean' &&
+    (file_name === null || typeof file_name === 'string') &&
     Array.isArray(steps) &&
     steps.length === stepNames.length &&
     steps.every(

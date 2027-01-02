@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/2.0.0/),
 
 ## [Unreleased]
 
+### Fixed
+
+- Fixed the name of the WireGuard file on the setup page, which changed to `wg0.conf` after a new login or a reload.
+
 ## [1.0.0-preview.1] - 2027-01-02
 
 ### Added
