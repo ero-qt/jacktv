@@ -37,16 +37,19 @@ enum Command {
         /// Public IPv4 address of this server
         #[arg(long, value_name = "ADDRESS", value_parser = parse_public_ip)]
         public_ip: Option<Ipv4Addr>,
-        /// Domain for the setup page, like watch.example.com
+        /// Domain for the setup page, like jacktv.example.com
         #[arg(long, value_name = "DOMAIN", value_parser = parse_domain)]
         domain: Option<Domain>,
     },
+    /// Print the licenses of the packages in jacktv
+    Licenses,
 }
 
 fn main() -> io::Result<ExitCode> {
     match Arguments::parse().command {
         None => serve().map(|()| ExitCode::SUCCESS),
         Some(Command::Install { public_ip, domain }) => Ok(install(public_ip, domain)),
+        Some(Command::Licenses) => Ok(print_licenses()),
     }
 }
 
@@ -73,6 +76,16 @@ fn install(public_ip: Option<Ipv4Addr>, domain: Option<Domain>) -> ExitCode {
             ExitCode::from(CANCELED)
         }
         Err(InstallError::Failed(error)) => {
+            eprintln!("error: {error}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn print_licenses() -> ExitCode {
+    match server::write_license_notices(&mut io::stdout()) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => {
             eprintln!("error: {error}");
             ExitCode::FAILURE
         }

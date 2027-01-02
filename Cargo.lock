@@ -655,7 +655,7 @@ dependencies = [
 
 [[package]]
 name = "deployment"
-version = "0.0.0"
+version = "1.0.0-preview.1"
 dependencies = [
  "serde_json",
  "tempfile",
@@ -2258,7 +2258,7 @@ dependencies = [
 
 [[package]]
 name = "server"
-version = "0.0.0"
+version = "1.0.0-preview.1"
 dependencies = [
  "argon2",
  "axum",

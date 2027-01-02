@@ -14,7 +14,7 @@ use crate::{
 };
 
 const QUESTION: &str = "Public IPv4 address of this server";
-const DEFAULT_SUBDOMAIN: &str = "watch";
+const DEFAULT_SUBDOMAIN: &str = "jacktv";
 
 /// Shows questions without symbols and frames.
 struct PlainTheme;

@@ -275,13 +275,13 @@ mod finished_download {
                 &format!(r#"[ "$1" = -s ] && echo Linux || echo {processor}"#),
             );
 
-            let install = environment.run_install_script("--domain 'watch.example.com x'");
+            let install = environment.run_install_script("--domain 'jacktv.example.com x'");
 
             assert_eq!(install.status, 7, "{}", install.stderr);
             assert!(
                 install
                     .stdout
-                    .ends_with("<install><--domain><watch.example.com x>/dev/null\n"),
+                    .ends_with("<install><--domain><jacktv.example.com x>/dev/null\n"),
                 "{}",
                 install.stdout
             );
@@ -309,13 +309,13 @@ mod installed_version {
         environment.run_ok("rm -f /tmp/downloads");
         let state = read_state();
 
-        let install = environment.run_install_script("--domain watch.example.com");
+        let install = environment.run_install_script("--domain jacktv.example.com");
 
         assert_eq!(install.status, 0, "{}", install.stderr);
         assert!(
             install
                 .stdout
-                .ends_with("<install><--domain><watch.example.com>/dev/null\n"),
+                .ends_with("<install><--domain><jacktv.example.com>/dev/null\n"),
             "{}",
             install.stdout
         );

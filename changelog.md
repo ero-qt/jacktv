@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/2.0.0/),
 
 ## [Unreleased]
 
+## [1.0.0-preview.1] - 2027-01-02
+
 ### Added
 
 - Added Podman Quadlet units that run JackUI, Jackett and Postgres behind a WireGuard VPN.
@@ -19,6 +21,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/2.0.0/),
 - Added updates with `jacktv install`. Another run keeps the settings, only restarts what has changed and removes the old images.
 - Added `install.sh`, which downloads `jacktv` for x86-64 or ARM64, checks its checksum and runs `jacktv install`. The same command updates `jacktv`.
 - Added `jacktv --version`.
+- Added `jacktv licenses`, which prints the licenses of the packages in `jacktv`.
 - Added a limit for JackUI's cache. `jacktv install` sets `JACKUI_STREAM_MAX_GB` in `/var/lib/jacktv/jackui.env` to half of the free disk space, but at least 10 GB and at most 50 GB. It keeps a value that is already there. Finished downloads don't count as part of the cache.
 - Added memory limits for `jacktv` and the units of the containers.
 - Added HTTPS for the setup page at the server's public IPv4 address. The unit `jacktv-caddy` gets the certificate from Let's Encrypt. The setup page can also be on a domain with its own certificate, and the IP address then redirects there.

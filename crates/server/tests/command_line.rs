@@ -1,4 +1,5 @@
 use std::{
+    env, fs,
     path::Path,
     process::{Command, Output},
 };
@@ -30,6 +31,7 @@ mod help {
                 [
                     "Serve jacktv's setup page",
                     "Install or update jacktv's units and settings and start the setup page",
+                    "Print the licenses of the packages in jacktv",
                 ]
                 .as_slice(),
             ),
@@ -60,6 +62,34 @@ mod version {
         assert_eq!(
             text(&output.stdout),
             format!("jacktv {}\n", env!("CARGO_PKG_VERSION"))
+        );
+    }
+}
+
+mod licenses {
+    use super::*;
+
+    #[test]
+    #[ignore = "needs a build with JACKTV_LICENSE_NOTICES"]
+    fn are_printed() {
+        let notices = fs::read_to_string(env::var("JACKTV_LICENSE_NOTICES").unwrap()).unwrap();
+
+        let output = run(&["licenses"]);
+
+        assert_eq!(output.status.code(), Some(0), "{output:?}");
+        assert_eq!(text(&output.stdout), notices);
+    }
+
+    #[test]
+    fn need_released_program() {
+        let output = run(&["licenses"]);
+
+        assert_eq!(output.status.code(), Some(1));
+        assert_eq!(text(&output.stdout), "");
+        assert_eq!(
+            text(&output.stderr),
+            "error: this build of jacktv doesn't contain the license notices, only the released \
+             programs do\n"
         );
     }
 }

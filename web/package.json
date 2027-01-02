@@ -3,8 +3,8 @@
   "type": "module",
   "scripts": {
     "build": "vite build",
-    "check": "prettier --check . && svelte-check --fail-on-warnings",
-    "format": "prettier --write .",
+    "check": "prettier --check --config .prettierrc . ../scripts && svelte-check --fail-on-warnings",
+    "format": "prettier --write --config .prettierrc . ../scripts",
     "test": "vitest run"
   },
   "devDependencies": {

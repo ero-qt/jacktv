@@ -7,7 +7,7 @@ use std::{
 /// Subdomain that stands for the domain itself, like in the DNS settings of most providers.
 pub(crate) const NO_SUBDOMAIN: &str = "@";
 
-/// Full host name in lowercase, like `watch.example.com`.
+/// Full host name in lowercase, like `jacktv.example.com`.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Domain(String);
 

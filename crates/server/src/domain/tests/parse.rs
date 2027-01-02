@@ -13,9 +13,9 @@ mod domain {
     fn is_lowercase() {
         for (text, domain) in [
             ("example.com", "example.com"),
-            (" Watch.Example.COM\n", "watch.example.com"),
+            (" Jacktv.Example.COM\n", "jacktv.example.com"),
             ("a-1.xn--p1ai", "a-1.xn--p1ai"),
-            ("watch.example.com.", "watch.example.com"),
+            ("jacktv.example.com.", "jacktv.example.com"),
         ] {
             assert_eq!(parse(text).as_deref(), Ok(domain));
         }
@@ -28,16 +28,16 @@ mod url {
     #[test]
     fn gives_its_domain() {
         for url in [
-            "https://watch.example.com",
-            "HTTP://watch.example.com/",
-            "https://watch.example.com/some/path",
-            "https://watch.example.com?a=1",
-            "https://watch.example.com#code",
-            "https://watch.example.com:8443/some/path?a=https://example.com/#code",
-            "https://watch.example.com.:443",
-            "watch.example.com:443",
+            "https://jacktv.example.com",
+            "HTTP://jacktv.example.com/",
+            "https://jacktv.example.com/some/path",
+            "https://jacktv.example.com?a=1",
+            "https://jacktv.example.com#code",
+            "https://jacktv.example.com:8443/some/path?a=https://example.com/#code",
+            "https://jacktv.example.com.:443",
+            "jacktv.example.com:443",
         ] {
-            assert_eq!(parse(url).as_deref(), Ok("watch.example.com"), "{url}");
+            assert_eq!(parse(url).as_deref(), Ok("jacktv.example.com"), "{url}");
         }
     }
 }
@@ -81,15 +81,15 @@ mod wrong_name {
             "",
             "localhost",
             ".example.com",
-            "watch..example.com",
-            "-watch.example.com",
-            "watch-.example.com",
+            "jacktv..example.com",
+            "-jacktv.example.com",
+            "jacktv-.example.com",
             "*.example.com",
-            "my_watch.example.com",
-            "watch.example.com:https",
-            "user@watch.example.com",
-            "watch example.com",
-            "watch.example.com\nexample.com",
+            "my_jacktv.example.com",
+            "jacktv.example.com:https",
+            "user@jacktv.example.com",
+            "jacktv example.com",
+            "jacktv.example.com\nexample.com",
             &long_label,
             &long_name,
         ] {
@@ -128,14 +128,14 @@ mod subdomain {
         let domain = parse_domain("example.com").unwrap();
 
         for (subdomain, name) in [
-            ("watch", "watch.example.com"),
-            (" Watch.TV ", "watch.tv.example.com"),
+            ("jacktv", "jacktv.example.com"),
+            (" Jacktv.TV ", "jacktv.tv.example.com"),
             (" @ ", "example.com"),
         ] {
             let full_name = domain.with_subdomain(subdomain).unwrap();
             assert_eq!(full_name.as_str(), name);
         }
-        for subdomain in ["", "watch.", "watch/", "https://watch"] {
+        for subdomain in ["", "jacktv.", "jacktv/", "https://jacktv"] {
             assert!(domain.with_subdomain(subdomain).is_err(), "{subdomain}");
         }
     }

@@ -94,18 +94,18 @@ mod domain {
     fn is_saved_with_address() {
         let parent = TempDir::new().unwrap();
         let env_dir = parent.path().join("jacktv");
-        let domain = parse_domain("watch.example.com").unwrap();
+        let domain = parse_domain("jacktv.example.com").unwrap();
         save(&env_dir);
 
         let output = save_with_domain(&env_dir, Some(&domain));
 
         let file = env_dir.join("env");
-        let text = "JACKTV_PUBLIC_IP=203.0.113.5\nJACKTV_DOMAIN=watch.example.com\n";
+        let text = "JACKTV_PUBLIC_IP=203.0.113.5\nJACKTV_DOMAIN=jacktv.example.com\n";
         assert_eq!(fs::read_to_string(&file).unwrap(), text);
         assert_eq!(
             output,
             format!(
-                "Set JACKTV_DOMAIN to watch.example.com in '{}'.\n",
+                "Set JACKTV_DOMAIN to jacktv.example.com in '{}'.\n",
                 file.display()
             )
         );
@@ -125,17 +125,17 @@ mod domain {
         let file = env_dir.join("env");
         fs::write(
             &file,
-            "JACKTV_DOMAIN=watch.example.com\n# my server\nJACKTV_PUBLIC_IP=198.51.100.7\n\
+            "JACKTV_DOMAIN=jacktv.example.com\n# my server\nJACKTV_PUBLIC_IP=198.51.100.7\n\
              JACKTV_DOMAIN=old.example.com",
         )
         .unwrap();
-        let domain = parse_domain("watch.example.com").unwrap();
+        let domain = parse_domain("jacktv.example.com").unwrap();
 
         let output = save_with_domain(&env_dir, Some(&domain));
 
         assert_eq!(
             fs::read_to_string(&file).unwrap(),
-            "# my server\nJACKTV_PUBLIC_IP=203.0.113.5\nJACKTV_DOMAIN=watch.example.com\n"
+            "# my server\nJACKTV_PUBLIC_IP=203.0.113.5\nJACKTV_DOMAIN=jacktv.example.com\n"
         );
         for variable in ["JACKTV_PUBLIC_IP", "JACKTV_DOMAIN"] {
             assert!(output.contains(&format!("Set {variable}")), "{output}");

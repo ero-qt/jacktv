@@ -2,7 +2,7 @@ name: release
 
 on:
   push:
-    tags: ['[0-9]+.[0-9]+.[0-9]+']
+    tags: ['[0-9]+.[0-9]+.[0-9]+', '[0-9]+.[0-9]+.[0-9]+-*']
 
 permissions:
   contents: read
@@ -41,8 +41,12 @@ jobs:
     strategy:
       matrix:
         include:
-          - { arch: x86_64, runner: ubuntu-24.04 }
-          - { arch: aarch64, runner: ubuntu-24.04-arm }
+          - arch: x86_64
+            runner: ubuntu-24.04
+            cargo_about_sha256: 3ad1e94ea1e63d69d1961f4fb15ccbbe9575d906111f96d2cb4dce6df48f71b4
+          - arch: aarch64
+            runner: ubuntu-24.04-arm
+            cargo_about_sha256: eb4d9ff6ebd2518152a8308729431a04b3836e71d2bd5ead7aea69f91a71162e
     steps:
       - name: check out
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -61,8 +65,30 @@ jobs:
       - name: build the page
         working-directory: web
         run: npm run build
+      # Dependabot doesn't update this version and its checksums in the matrix
+      - name: download cargo-about
+        env:
+          VERSION: 0.9.3
+          ARCH: ${{ matrix.arch }}
+          SHA256: ${{ matrix.cargo_about_sha256 }}
+        run: |
+          name=cargo-about-$VERSION-$ARCH-unknown-linux-musl
+          archive=$RUNNER_TEMP/$name.tar.gz
+          curl --fail --location --proto '=https' --silent --show-error --output "$archive" \
+            "https://github.com/EmbarkStudios/cargo-about/releases/download/$VERSION/$name.tar.gz"
+          echo "$SHA256  $archive" | sha256sum --check
+          tar --extract --gzip --file "$archive" --directory "$RUNNER_TEMP"
+          echo "$RUNNER_TEMP/$name" >> "$GITHUB_PATH"
+      - name: download the Rust packages
+        run: cargo fetch --locked
+      - name: write the license notices
+        run: node scripts/write-license-notices.mjs "$RUNNER_TEMP/license-notices.txt"
       - name: build the program
+        env:
+          JACKTV_LICENSE_NOTICES: ${{ runner.temp }}/license-notices.txt
         run: cargo build --locked --release --package server
+      - name: check that the program has the license notices
+        run: target/release/jacktv licenses > /dev/null
       - name: rename the program
         env:
           ARCH: ${{ matrix.arch }}
@@ -96,6 +122,4 @@ jobs:
       - name: create the draft
         env:
           GH_TOKEN: ${{ github.token }}
-        run: |
-          gh release create "$GITHUB_REF_NAME" --draft --verify-tag --generate-notes \
-            release/install.sh release/jacktv-x86_64 release/jacktv-aarch64
+        run: sh scripts/create-release.sh "$GITHUB_REF_NAME" release

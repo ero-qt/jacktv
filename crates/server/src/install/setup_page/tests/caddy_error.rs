@@ -1,6 +1,6 @@
 use super::super::find_caddy_error;
 
-const HOST: &str = "watch.example.com";
+const HOST: &str = "jacktv.example.com";
 
 fn failed_certificate(host: &str, error: &str) -> String {
     format!(
@@ -18,7 +18,7 @@ mod failed_certificate {
             failed_certificate(HOST, "HTTP 403 - port 443"),
             failed_certificate(HOST, "HTTP 429 - too many certificates"),
             failed_certificate("203.0.113.5", "HTTP 400 - port 80"),
-            r#"{"level":"error","msg":"will retry","error":"[watch.example.com] Obtain"}"#
+            r#"{"level":"error","msg":"will retry","error":"[jacktv.example.com] Obtain"}"#
                 .to_owned(),
             r#"{"level":"info","msg":"done waiting"}"#.to_owned(),
         ]
