@@ -429,17 +429,17 @@ mod wrong_domain {
 
     #[test]
     fn serves_no_page() {
-        const ERROR: &str = "JACKTV_DOMAIN isn't a lowercase domain like watch.example.com";
+        const ERROR: &str = "JACKTV_DOMAIN isn't a lowercase domain like jacktv.example.com";
 
         let environment = Environment::boot_with_program(&IMAGE);
         let _pebble = environment.prepare_public_page(PUBLIC_ADDRESS);
 
         for (tries, domain) in [
-            "https://watch.example.com",
+            "https://jacktv.example.com",
             "*.example.com",
-            "Watch.example.com",
-            "watch.example.com pebble",
-            "\"watch.example.com\npebble.example.com\"",
+            "Jacktv.example.com",
+            "jacktv.example.com pebble",
+            "\"jacktv.example.com\npebble.example.com\"",
             "203.0.113.5",
             "pebble",
         ]

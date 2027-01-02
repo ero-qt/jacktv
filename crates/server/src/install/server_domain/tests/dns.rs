@@ -12,11 +12,11 @@ use crate::{
 const PUBLIC_IP: Ipv4Addr = Ipv4Addr::new(203, 0, 113, 5);
 const RECORD: &str = "Add this DNS record:
 
-  Type   Name    Value
-  A      watch   203.0.113.5";
+  Type   Name     Value
+  A      jacktv   203.0.113.5";
 
 fn record() -> DnsRecord {
-    create_record(&parse_domain("example.com").unwrap(), "watch").unwrap()
+    create_record(&parse_domain("example.com").unwrap(), "jacktv").unwrap()
 }
 
 fn addresses(addresses: &[&str]) -> io::Result<Vec<IpAddr>> {
@@ -70,7 +70,7 @@ mod failed_lookup {
         assert_eq!(
             problem,
             format!(
-                "{RECORD}\n\nCan't look up watch.example.com: Temporary failure in name resolution"
+                "{RECORD}\n\nCan't look up jacktv.example.com: Temporary failure in name resolution"
             )
         );
     }
@@ -91,7 +91,7 @@ mod other_address {
             format!(
                 "{RECORD}
 
-watch.example.com resolves to:
+jacktv.example.com resolves to:
 
   198.51.100.7
   198.51.100.8
@@ -128,7 +128,7 @@ mod hosts_file {
             assert_eq!(
                 problem,
                 format!(
-                    "{RECORD}\n\nRemove watch.example.com from '/etc/hosts' because it resolves \
+                    "{RECORD}\n\nRemove jacktv.example.com from '/etc/hosts' because it resolves \
                      to {address} on this server."
                 )
             );
@@ -182,7 +182,7 @@ mod new_record {
         assert_eq!(output.len(), 2, "{output:?}");
         assert_eq!(
             output[0],
-            format!("\n{RECORD}\n\nWaiting for watch.example.com to resolve to 203.0.113.5")
+            format!("\n{RECORD}\n\nWaiting for jacktv.example.com to resolve to 203.0.113.5")
         );
     }
 }

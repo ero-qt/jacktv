@@ -10,7 +10,7 @@ use super::{
 /// Public address of an environment, from a range for documentation (RFC 5737).
 pub const PUBLIC_ADDRESS: &str = "198.51.100.1";
 /// Domain that resolves to `PUBLIC_ADDRESS` after `Environment::add_domain_to_hosts`.
-pub const DOMAIN: &str = "watch.example.com";
+pub const DOMAIN: &str = "jacktv.example.com";
 
 const PEBBLE_DIRECTORY: &str = "https://pebble:14000/dir";
 const PEBBLE_ROOT: &str = "/etc/jacktv-test/pebble.minica.pem";

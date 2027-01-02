@@ -13,9 +13,9 @@ mod option {
     #[test]
     fn is_used_first() {
         for saved in [None, Some("old.example.com"), Some("*")] {
-            let choice = choose(Some(domain("watch.example.com")), saved, true);
+            let choice = choose(Some(domain("jacktv.example.com")), saved, true);
 
-            assert_eq!(choice, Ok(Choice::Use(domain("watch.example.com"))));
+            assert_eq!(choice, Ok(Choice::Use(domain("jacktv.example.com"))));
         }
     }
 }
@@ -26,15 +26,15 @@ mod saved_domain {
     #[test]
     fn is_kept() {
         for saved in [
-            "watch.example.com",
-            "\"watch.example.com\"",
-            "watch.example.com\r",
-            "' Watch.Example.com '",
-            "https://watch.example.com/",
+            "jacktv.example.com",
+            "\"jacktv.example.com\"",
+            "jacktv.example.com\r",
+            "' Jacktv.Example.com '",
+            "https://jacktv.example.com/",
         ] {
             assert_eq!(
                 choose(None, Some(saved), true),
-                Ok(Choice::Use(domain("watch.example.com"))),
+                Ok(Choice::Use(domain("jacktv.example.com"))),
                 "{saved:?}"
             );
         }
@@ -64,7 +64,7 @@ mod subdomain {
     #[test]
     fn is_name_of_record() {
         for (subdomain, name, full_name) in [
-            ("Watch", "watch", "watch.example.com"),
+            ("Jacktv", "jacktv", "jacktv.example.com"),
             ("@", "@", "example.com"),
         ] {
             let record = create_record(&domain("example.com"), subdomain).unwrap();

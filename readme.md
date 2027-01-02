@@ -73,7 +73,7 @@ The script downloads `jacktv`, checks its SHA-256 checksum and saves it as `/usr
 ```text
 Open this link to create your account:
 
-https://watch.example.com/#<code>
+https://jacktv.example.com/#<code>
 ```
 
 1. `jacktv install` asks whether it should install missing [packages](#systems).
@@ -97,7 +97,7 @@ The link only appears in a terminal. Another run creates a new link and the old 
 Put the options after `sh -s --`:
 
 ```sh
-curl -fsSL https://github.com/ero-qt/jacktv/releases/latest/download/install.sh | sudo sh -s -- --domain watch.example.com
+curl -fsSL https://github.com/ero-qt/jacktv/releases/latest/download/install.sh | sudo sh -s -- --domain jacktv.example.com
 ```
 
 You can also use them with `sudo jacktv install` when `jacktv` is already installed.
@@ -227,14 +227,14 @@ The setup page opens at `https://203.0.113.5`, or at your domain if you have one
 
 ```text
 Domain (optional): example.com
-Subdomain [watch]:
-Address: https://watch.example.com
+Subdomain [jacktv]:
+Address: https://jacktv.example.com
 ```
 
 Press Enter at `Domain` to use the IP address. Enter `@` at `Subdomain` to use `example.com` itself. Use `--domain` with the full name to set or change the domain without a question:
 
 ```sh
-sudo jacktv install --domain watch.example.com
+sudo jacktv install --domain jacktv.example.com
 ```
 
 The domain has to resolve to the server's public address. If it doesn't, `jacktv install` shows the DNS record and waits for it before it changes anything:
@@ -242,10 +242,10 @@ The domain has to resolve to the server's public address. If it doesn't, `jacktv
 ```text
 Add this DNS record:
 
-  Type   Name    Value
-  A      watch   203.0.113.5
+  Type   Name     Value
+  A      jacktv   203.0.113.5
 
-Waiting for watch.example.com to resolve to 203.0.113.5
+Waiting for jacktv.example.com to resolve to 203.0.113.5
 ```
 
 - A new record can take a while to show up because DNS servers remember for some time that a name didn't exist. You can press Ctrl+C and run the command again later.

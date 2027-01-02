@@ -37,7 +37,7 @@ enum Command {
         /// Public IPv4 address of this server
         #[arg(long, value_name = "ADDRESS", value_parser = parse_public_ip)]
         public_ip: Option<Ipv4Addr>,
-        /// Domain for the setup page, like watch.example.com
+        /// Domain for the setup page, like jacktv.example.com
         #[arg(long, value_name = "DOMAIN", value_parser = parse_domain)]
         domain: Option<Domain>,
     },

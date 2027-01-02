@@ -124,9 +124,9 @@ mod private_address {
 mod domain {
     use super::*;
 
-    const OPTIONS: &str = "--public-ip 203.0.113.5 --domain watch.example.com";
-    const ADD_RECORD: &str = "echo 203.0.113.5 watch.example.com >> /etc/hosts";
-    const SAVED: &str = "JACKTV_PUBLIC_IP=203.0.113.5\nJACKTV_DOMAIN=watch.example.com";
+    const OPTIONS: &str = "--public-ip 203.0.113.5 --domain jacktv.example.com";
+    const ADD_RECORD: &str = "echo 203.0.113.5 jacktv.example.com >> /etc/hosts";
+    const SAVED: &str = "JACKTV_PUBLIC_IP=203.0.113.5\nJACKTV_DOMAIN=jacktv.example.com";
 
     fn boot_without_dns() -> Environment {
         let environment = Environment::boot_with_fake_units(&IMAGE);
@@ -146,8 +146,8 @@ mod domain {
         assert_eq!(install.status, 0, "{}", install.stdout);
         for text in [
             "Domain (optional): example.com",
-            "Subdomain [watch]: ",
-            "https://watch.example.com",
+            "Subdomain [jacktv]: ",
+            "https://jacktv.example.com",
         ] {
             assert!(install.stdout.contains(text), "{}", install.stdout);
         }
@@ -207,7 +207,7 @@ mod domain {
         assert!(
             install
                 .stderr
-                .contains("watch.example.com resolves to:\n\n  203.0.113.5\n"),
+                .contains("jacktv.example.com resolves to:\n\n  203.0.113.5\n"),
             "{}",
             install.stderr
         );
@@ -224,7 +224,7 @@ mod domain {
         assert!(
             install
                 .stderr
-                .contains("A      watch.example.com   203.0.113.5"),
+                .contains("A      jacktv.example.com   203.0.113.5"),
             "{}",
             install.stderr
         );
@@ -547,19 +547,19 @@ mod ctrl_c_after_dns_wait {
         environment.run_ok("sed -i 's/^hosts:.*/hosts: files/' /etc/nsswitch.conf");
 
         let install = environment.run_install_with_steps(
-            "--public-ip 203.0.113.5 --domain watch.example.com",
+            "--public-ip 203.0.113.5 --domain jacktv.example.com",
             &[
                 (
-                    "Waiting for watch.example.com to resolve",
-                    "echo 203.0.113.5 watch.example.com >> /etc/hosts",
+                    "Waiting for jacktv.example.com to resolve",
+                    "echo 203.0.113.5 jacktv.example.com >> /etc/hosts",
                 ),
-                ("Waiting for https://watch.example.com", "printf '\\003'"),
+                ("Waiting for https://jacktv.example.com", "printf '\\003'"),
             ],
         );
 
         assert_eq!(install.status, 130, "{}", install.stdout);
         for text in [
-            "Waiting for https://watch.example.com",
+            "Waiting for https://jacktv.example.com",
             "Canceled. Everything that was installed stays.",
         ] {
             assert!(install.stdout.contains(text), "{}", install.stdout);

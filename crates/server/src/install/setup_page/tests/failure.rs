@@ -1,7 +1,7 @@
 use super::super::describe_failure;
 
-const URL: &str = "https://watch.example.com";
-const CURL_ERROR: &str = "curl: (7) Failed to connect to watch.example.com port 443";
+const URL: &str = "https://jacktv.example.com";
+const CURL_ERROR: &str = "curl: (7) Failed to connect to jacktv.example.com port 443";
 const PORTS: &str = "TCP ports 80 and 443 have to be reachable from the internet. Run 'sudo jacktv \
                      install' again after you've fixed it.";
 
