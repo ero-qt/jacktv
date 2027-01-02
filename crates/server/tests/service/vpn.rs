@@ -16,7 +16,7 @@ use axum::{
     http::{Request, StatusCode, header},
 };
 use hyper::body::Frame;
-use server::VPN_FILE;
+use server::{VPN_FILE, VPN_NAME_FILE};
 use tokio::time::timeout;
 
 use super::{Answer, PASSWORD, SESSION_COOKIE, Server, mode, send};
@@ -52,7 +52,18 @@ impl Server {
     }
 
     pub(crate) async fn save_vpn_file(&self, token: &str, file: impl Into<Body>) -> Answer {
-        let request = Request::put("/api/vpn/file")
+        self.put_vpn_file(token, "/api/vpn/file", file).await
+    }
+
+    async fn save_named_vpn_file(&self, token: &str, name: &str, file: impl Into<Body>) -> Answer {
+        let encoded_name: String = name.bytes().map(|byte| format!("%{byte:02X}")).collect();
+
+        self.put_vpn_file(token, &format!("/api/vpn/file?name={encoded_name}"), file)
+            .await
+    }
+
+    async fn put_vpn_file(&self, token: &str, address: &str, file: impl Into<Body>) -> Answer {
+        let request = Request::put(address)
             .header(header::CONTENT_TYPE, "text/plain")
             .header(header::COOKIE, format!("{SESSION_COOKIE}={token}"))
             .body(file.into())
@@ -85,6 +96,14 @@ impl Server {
 
     fn vpn_dir(&self) -> PathBuf {
         self.vpn_file().parent().unwrap().to_owned()
+    }
+
+    fn vpn_name_file(&self) -> PathBuf {
+        self.data_dir.path().join(VPN_NAME_FILE)
+    }
+
+    fn temporary_vpn_name_file(&self) -> PathBuf {
+        self.data_dir.path().join(format!("{VPN_NAME_FILE}.new"))
     }
 
     fn temporary_vpn_file(&self) -> PathBuf {

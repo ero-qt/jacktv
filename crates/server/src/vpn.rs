@@ -5,7 +5,7 @@ mod vpn_watch;
 
 use std::{
     collections::HashMap,
-    fs::DirBuilder,
+    fs::{self, DirBuilder},
     io,
     net::IpAddr,
     os::unix::fs::DirBuilderExt,
@@ -13,7 +13,9 @@ use std::{
     sync::{Mutex, PoisonError},
 };
 
-use crate::private_file;
+use serde::{Deserialize, Serialize};
+
+use crate::{hex::sha256_hex, private_file};
 pub(crate) use gluetun::{ENV_FILE, KEY_VARIABLE, TunnelStatus};
 pub(crate) use vpn_status::{Action, Failure, StepName, VpnStatus};
 pub(crate) use vpn_test::VPN_UNIT;
@@ -25,6 +27,13 @@ pub const VPN_FILE: &str = "wireguard/wg0.conf";
 /// `jacktv-vpn.container` has its path in the container.
 pub const GLUETUN_FILE: &str = "wireguard/gluetun.conf";
 
+/// Path of the JSON file in the data folder with the name of the uploaded WireGuard file. It isn't
+/// in `wireguard` because Gluetun's container has that folder.
+pub const VPN_NAME_FILE: &str = "vpn_file.json";
+
+/// Longest name of a file on Linux in bytes.
+const MAX_NAME_LENGTH: usize = 255;
+
 const REQUIRED_KEYS: [(&str, &str); 4] = [
     ("Interface", "PrivateKey"),
     ("Interface", "Address"),
@@ -32,8 +41,17 @@ const REQUIRED_KEYS: [(&str, &str); 4] = [
     ("Peer", "Endpoint"),
 ];
 
+/// Name of an uploaded WireGuard file.
+#[derive(Default, Deserialize, Serialize)]
+struct UploadedName {
+    name: Option<String>,
+    /// SHA-256 of the content that was uploaded with the name.
+    sha256: String,
+}
+
 pub(crate) struct VpnFile {
     path: PathBuf,
+    name_path: PathBuf,
     writing: Mutex<()>,
 }
 
@@ -41,19 +59,53 @@ impl VpnFile {
     pub(crate) fn new(data_dir: &Path) -> Self {
         Self {
             path: data_dir.join(VPN_FILE),
+            name_path: data_dir.join(VPN_NAME_FILE),
             writing: Mutex::new(()),
         }
     }
 
-    pub(crate) fn save(&self, content: &[u8]) -> io::Result<()> {
+    /// Replaces the file and its name. Saves the file without a name if `name` isn't valid. If the
+    /// name can't be saved, the error only goes to the log because the VPN runs without the name.
+    pub(crate) fn save(&self, content: &[u8], name: Option<String>) -> io::Result<()> {
         // writes 1 file at a time because all writes use the same temporary file
         let _writing = self.writing.lock().unwrap_or_else(PoisonError::into_inner);
 
         if let Some(dir) = self.path.parent() {
             DirBuilder::new().recursive(true).mode(0o700).create(dir)?;
         }
-        private_file::save_bytes(&self.path, content)
+        private_file::save_bytes(&self.path, content)?;
+
+        let uploaded_name = UploadedName {
+            name: name.filter(|name| is_valid_name(name)),
+            sha256: sha256_hex(content),
+        };
+        if let Err(error) = private_file::save(&self.name_path, &uploaded_name) {
+            eprintln!("can't write '{}': {error}", self.name_path.display());
+        }
+        Ok(())
     }
+
+    /// Returns the name that the file had when an admin uploaded it. Returns `None` if the file was
+    /// replaced by hand since then.
+    pub(crate) fn uploaded_name(&self) -> Option<String> {
+        let UploadedName { name, sha256 } = private_file::read(&self.name_path).ok()?;
+        let name = name?;
+        let content = fs::read(&self.path).ok()?;
+
+        (sha256_hex(content) == sha256).then_some(name)
+    }
+}
+
+/// Returns whether the page can show the name of an uploaded file as it is.
+fn is_valid_name(name: &str) -> bool {
+    // these characters change the direction of text, which can hide the real end of a name
+    // (<https://www.unicode.org/reports/tr9/#Directional_Formatting_Characters>)
+    let changes_direction =
+        |character| matches!(character, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}');
+
+    !name.trim().is_empty()
+        && name.len() <= MAX_NAME_LENGTH
+        && !name.contains(|character: char| character.is_control() || changes_direction(character))
 }
 
 /// Finds the keys that Gluetun needs and the file doesn't have. All keys are missing in a file
@@ -122,5 +174,6 @@ fn read_values(content: &[u8]) -> HashMap<(String, String), &str> {
 
 #[cfg(test)]
 mod tests {
+    mod valid_name;
     mod wireguard_file;
 }

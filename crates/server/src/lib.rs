@@ -28,14 +28,17 @@ use std::{
 use axum::{
     Json, Router,
     body::Bytes,
-    extract::{FromRequest, Request, State, rejection::JsonRejection},
+    extract::{
+        FromRequest, Query, Request, State,
+        rejection::{JsonRejection, QueryRejection},
+    },
     http::{HeaderMap, HeaderValue, StatusCode, header},
     middleware::map_response,
     response::{self, IntoResponse, Response},
     routing::{get, post, put},
 };
 use axum_extra::extract::cookie::{Cookie, CookieJar, SameSite};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::json;
 use tokio::{task::spawn_blocking, time::sleep};
 
@@ -53,7 +56,7 @@ use sessions::{SESSION_LENGTH, Sessions};
 pub use setup::FINISHED_FILE;
 use setup::{Setup, SetupStatus};
 pub use system::{LocalSystem, System};
-pub use vpn::{GLUETUN_FILE, VPN_FILE};
+pub use vpn::{GLUETUN_FILE, VPN_FILE, VPN_NAME_FILE};
 use vpn::{VpnFile, missing_keys};
 
 // browsers only store a `__Host-` cookie if it is `Secure`, has the path `/` and doesn't have
@@ -264,8 +267,14 @@ async fn show_account(
     Ok((cookies, Json(profile)))
 }
 
+#[derive(Deserialize)]
+struct FileQuery {
+    name: Option<String>,
+}
+
 async fn save_vpn_file(
     State(service): State<Arc<Service>>,
+    query: Result<Query<FileQuery>, QueryRejection>,
     cookies: CookieJar,
     request: Request,
 ) -> response::Result<(StatusCode, CookieJar)> {
@@ -283,10 +292,12 @@ async fn save_vpn_file(
         return Err((StatusCode::UNPROCESSABLE_ENTITY, cookies, answer).into());
     }
 
+    // saves the file without a name if the query is broken
+    let name = query.ok().and_then(|Query(query)| query.name);
     run_blocking(move || {
         // starts the run in this closure too because the closure still ends if the browser closes
         // the connection
-        let save = || service.vpn_file.save(&content);
+        let save = || service.vpn_file.save(&content, name);
         Ok(service.setup.replace_file(save)?)
     })
     .await?;
@@ -294,14 +305,29 @@ async fn save_vpn_file(
     Ok((StatusCode::NO_CONTENT, cookies))
 }
 
+#[derive(Serialize)]
+struct VpnAnswer {
+    #[serde(flatten)]
+    status: SetupStatus,
+    file_name: Option<String>,
+}
+
 async fn show_vpn_status(
     State(service): State<Arc<Service>>,
     cookies: CookieJar,
-) -> response::Result<(CookieJar, Json<SetupStatus>)> {
+) -> response::Result<(CookieJar, Json<VpnAnswer>)> {
     let cookies = visit_as_admin(&service, cookies).await?;
 
-    match service.setup.status() {
-        Some(status) => Ok((cookies, Json(status))),
+    let answer = run_blocking(move || {
+        Ok(service.setup.status().map(|status| VpnAnswer {
+            status,
+            file_name: service.vpn_file.uploaded_name(),
+        }))
+    })
+    .await?;
+
+    match answer {
+        Some(answer) => Ok((cookies, Json(answer))),
         None => Err((StatusCode::NOT_FOUND, cookies).into()),
     }
 }

@@ -2,8 +2,8 @@ use std::io;
 
 use sha2::{Digest, Sha256};
 
-pub(crate) fn sha256_hex(text: &str) -> String {
-    to_hex(&Sha256::digest(text))
+pub(crate) fn sha256_hex(content: impl AsRef<[u8]>) -> String {
+    to_hex(&Sha256::digest(content))
 }
 
 /// Returns 256 random bits from the operating system.

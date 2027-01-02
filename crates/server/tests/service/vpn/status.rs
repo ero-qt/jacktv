@@ -2,6 +2,7 @@ mod app_checks;
 mod apps;
 mod causes;
 mod control_server;
+mod file_name;
 mod report;
 mod server_name;
 mod vpn_checks;
@@ -252,6 +253,7 @@ mod vpn_passed {
             json!({
                 "status": "finished",
                 "finished_before": true,
+                "file_name": null,
                 "server": "vpn.example.com",
                 "public_ip": "192.0.2.1",
                 "vpn_address": "198.51.100.7",

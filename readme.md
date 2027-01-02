@@ -301,6 +301,7 @@ After 10 wrong logins from the same IP address within 15 minutes, `jacktv` block
 | `sessions.json` | SHA-256 of each session's token, the ID of the session's account and the time of the last visit |
 | `wireguard/wg0.conf` | WireGuard file with your private key, unchanged |
 | `wireguard/gluetun.conf` | copy of `wg0.conf` for Gluetun, with the address of the VPN server if `Endpoint` has a name |
+| `vpn_file.json` | name of the file that an admin uploaded on the setup page and the SHA-256 of its content |
 | `setup_finished` | empty, exists after a run with the current WireGuard file has finished |
 
 | Address | Body | Status |
@@ -311,10 +312,12 @@ After 10 wrong logins from the same IP address within 15 minutes, `jacktv` block
 | `POST /api/login` | `name`, `password` | 204 with a session cookie, 401 after 1 second for a wrong name or password or 429 with the seconds until the next try in `Retry-After` |
 | `POST /api/logout` | | 204, also without a session |
 | `GET /api/me` | | 200 with `name` and `admin` of the logged-in account or 401 without a session |
-| `PUT /api/vpn/file` | WireGuard file | 204 for a saved file, 401 without a session, 403 for an account that isn't an admin, 413 for too large a file or 422 with the missing keys in `missing` |
+| `PUT /api/vpn/file?name=<file name>` | WireGuard file | 204 for a saved file, 401 without a session, 403 for an account that isn't an admin, 413 for too large a file or 422 with the missing keys in `missing` |
 | `GET /api/vpn/status` | | 200 with the [status](#vpn-test) of the VPN test and the apps, 404 before the first test, 401 without a session or 403 for an account that isn't an admin |
 | `GET /api/vpn/report` | | 200 with the [report](#report) of a failed run as plain text, 404 if the latest run hasn't failed, 401 without a session or 403 for an account that isn't an admin |
 | `POST /api/apps/start` | | 204 for a new run from the [VPN test](#vpn-test) on, 404 before the first test, 401 without a session or 403 for an account that isn't an admin |
+
+`name` in `PUT /api/vpn/file` is optional and percent-encoded. `jacktv` saves the file without a name if the name is blank, is longer than 255 bytes or has control characters or characters that change the text direction.
 
 The `POST` bodies are JSON. If a value in the body is missing or isn't text, the address returns status 422 without a body. The `/api` addresses return status 500 when `jacktv` can't read or write its files.
 
@@ -359,6 +362,7 @@ The setup page shows the current action, the result and the time of each step.
 | `cause` | what went wrong, only for the reasons `no_connection`, `internal` and `app_not_started` |
 | `next_try_seconds` | seconds until `jacktv` [runs all steps again](#vpn-and-app-checks), rounded up, or `null` if it doesn't, only for `failed` |
 | `finished_before` | whether a run with the current WireGuard file has finished before |
+| `file_name` | name of the uploaded WireGuard file, or `null` if `jacktv` doesn't know it or `wg0.conf` was changed by hand |
 | `server` | name or address of the VPN server |
 | `public_ip` | `JACKTV_PUBLIC_IP` |
 | `vpn_address` | address that `/whoami` returned through the VPN |

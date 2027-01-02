@@ -9,6 +9,7 @@ function createStatus(
   return {
     status: 'running',
     finished_before: false,
+    file_name: null,
     server: 'nl1.example.com',
     public_ip: '203.0.113.5',
     vpn_address: current > 1 ? '198.51.100.7' : null,
